@@ -39,6 +39,7 @@ from physical_model import (
     PhysicalModel,
 )
 from porepy.applications.boundary_conditions.model_boundary_conditions import (
+    BoundaryConditionsMechanicsNeumann,
     HydrostaticBoundaryPressureValues,
     LithostaticBoundaryStressValues,
     ThermalGradientBoundaryTemperatureValues,
@@ -262,6 +263,31 @@ class DepthDisplacementInitialAndBoundaryConditions(CosoBoundaryConditionsDispla
         return values.ravel("F")
 
 
+class LithostaticTractionInitialization(
+    DepthDisplacementInitialAndBoundaryConditions, BoundaryConditionsMechanicsNeumann
+):
+    """Lithostatic tractions in the initialization, displacement in the main run.
+
+    With the model parameter ``"lithostatic_traction_boundary"`` set, as the
+    initialization sets it, all outer faces carry the lithostatic traction of
+    ``LithostaticBoundaryStressValues``, with three anchor points against rigid motion
+    (as ``InitializationModel`` in run_example_3.py). The initialized stress then has
+    the anisotropy of ``lithostatic_stress_multipliers``. Otherwise, all outer faces
+    are Dirichlet as in ``DepthDisplacementInitialAndBoundaryConditions``. The boundary
+    data enter the stress only through their change from the reference state, so the
+    boundary holds the initialized displacement plus the extension.
+
+    PorePy's ``initialization_pipeline`` does not yet support boundary types that
+    differ between the initialization and the main run; run this script through the
+    solver-experiment driver's well-free initialization, which does.
+    """
+
+    def bc_type_mechanics(self, sd: pp.Grid) -> pp.BoundaryConditionVectorial:
+        if self.params.get("lithostatic_traction_boundary", False):
+            return BoundaryConditionsMechanicsNeumann.bc_type_mechanics(self, sd)
+        return super().bc_type_mechanics(sd)
+
+
 # ----------------------------------------------------------------------------------
 # Model
 # ----------------------------------------------------------------------------------
@@ -276,7 +302,7 @@ class CosoModel(
     InitialConditionHydrostaticPressureValues,
     InitialConditionThermalGradientTemperatureValues,
     WellBoundaryConditions,
-    DepthDisplacementInitialAndBoundaryConditions,
+    LithostaticTractionInitialization,
     HeterogeneousPermeabilitySpecification,
     # Geometry, constitutive laws, solution strategy, exporting.
     FractureDeformationExporting,
@@ -588,11 +614,14 @@ if __name__ == "__main__":
         # in), held constant in time. The initialization clock runs far beyond the
         # first interval, so the full schedule would switch the wells from Neumann to
         # Dirichlet in the middle of the initialization.
+        # Lithostatic tractions on the outer faces give the initialized stress its
+        # anisotropy (see LithostaticTractionInitialization).
         initialization_params={
             "well_schedule": {
                 well: intervals[:1]
                 for well, intervals in model_params["well_schedule"].items()
-            }
+            },
+            "lithostatic_traction_boundary": True,
         },
     )
 
