@@ -2,7 +2,8 @@
 
 The whole setup is in this file: geometry, material constants, initial and boundary
 conditions, the well schedule, the initialization, the time stepping and the solvers.
-Only PorePy and pp_solvers (porepy-iterative-solvers) are imported.
+Only PorePy and pp_solvers (porepy-iterative-solvers) are imported, besides numpy and
+scipy.
 
 The run has two stages:
 
@@ -14,17 +15,19 @@ The run has two stages:
    tectonic extension. The wells are shut for two days, then operated for two years:
    production, with a three-day shut-in at the end of each year.
 
-Code state: PorePy at the named state ``coso-dt`` (the variable cap ``variable_bounds``
-and the time-step rule ``ScaledTargetNonlinearIterations`` are not on PorePy's
-``develop``), and pp_solvers ``053dfef``.
+Code state: PorePy at the named state ``coso-dt`` and pp_solvers ``053dfef``. The well
+schedule (``WellInterval`` and its boundary-condition classes), the variable cap
+``variable_bounds`` and the time-step rule ``ScaledTargetNonlinearIterations`` are not
+on PorePy's ``develop``.
 
-Run (single-threaded, see below)::
+Run single-threaded: threaded reductions in BLAS (MKL also does the arithmetic inside
+PETSc and hypre) make the iterates depend on the thread count::
 
-    OMP_NUM_THREADS=1 python runscript_4_standalone.py [output_folder]
+    OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MKL_DYNAMIC=FALSE \\
+        python runscript_4_standalone.py [output_folder]
 
 This file reproduces the harness run ``lith_conversion/rs4_m4`` (runscript_4,
-cell-size multiplier 4). Run the linear solvers single-threaded: threaded reductions
-make the iterates depend on the thread count.
+cell-size multiplier 4) attempt by attempt.
 
 """
 
@@ -219,9 +222,6 @@ class CosoGeometry:
             for corners in FAULT_CORNERS.values()
         ]
 
-    def fracture_names(self) -> list[str]:
-        return list(FAULT_CORNERS)
-
     def set_domain(self) -> None:
         self.set_fractures()
         well_lines = [np.column_stack(ends) for ends in WELL_ENDS.values()]
@@ -275,17 +275,8 @@ class CosoGeometry:
         return min(t, 1.0) if inside else None
 
     def depth(self, coords: np.ndarray) -> np.ndarray:
+        """Depth below the surface z = 0 (the top of the domain)."""
         return -coords[2]
-
-    def domain_sizes(self) -> np.ndarray:
-        box = self._domain.bounding_box
-        return np.array(
-            [
-                box["xmax"] - box["xmin"],
-                box["ymax"] - box["ymin"],
-                box["zmax"] - box["zmin"],
-            ]
-        )
 
 
 class WellRoles:
@@ -378,9 +369,10 @@ class BackgroundState:
         """Displacement growing with depth and with the horizontal distance from the
         centre of the domain, scaled by the lithostatic stress multipliers.
 
-        It is the initial guess of the initialization. Its own size (about a
-        millimetre) does not matter: the boundary displacement enters the stress only
-        through its change from the initialized state.
+        It is the initial guess of the initialization, the value at its three anchor
+        faces, and the main run's boundary displacement. Its own size (a few
+        millimetres) does not matter: in the main run the boundary displacement enters
+        the stress only through its change from the reference state.
 
         """
         gradient = (
@@ -406,9 +398,10 @@ class MechanicsBoundaryConditions(BoundaryConditionsMechanicsNeumann):
 
     With the model parameter ``lithostatic_traction_boundary`` set (initialization),
     all outer faces carry the lithostatic total stress of
-    ``LithostaticBoundaryStressValues`` (zero at the surface), with three anchor faces
-    on the top against rigid motion. The initialized stress then has the anisotropy of
-    ``lithostatic_stress_multipliers``.
+    ``LithostaticBoundaryStressValues`` (zero at the surface), except three anchor faces
+    against rigid motion, at the top edge of the west, south and east sides, with some
+    displacement components fixed (``BoundaryConditionsMechanicsNeumann``). The
+    initialized stress then has the anisotropy of ``lithostatic_stress_multipliers``.
 
     Otherwise (main run), all outer faces, the top included, are Dirichlet. The
     boundary data enter the stress only through their change from the reference
@@ -605,7 +598,12 @@ class HagenPoiseuilleWellPermeability:
 
 
 class CappedPorosity:
-    """Porosity capped at 1 - 1e-8."""
+    """Porosity capped from above at 1 - 1e-8; there is no lower bound.
+
+    In the initialization the pipeline replaces this by the constant reference
+    porosity.
+
+    """
 
     def matrix_porosity(self, subdomains: list[pp.Grid]) -> pp.ad.Operator:
         phi = super().matrix_porosity(subdomains)
@@ -822,7 +820,12 @@ def build_nonlinear_solver(
     increment_tolerance: float,
 ) -> pp.solvers.ConstraintLineSearchNonlinearSolver:
     """Newton with the contact line search, and GMRES preconditioned by pp_solvers'
-    THM preconditioner (nested Schur complements; CPR for pressure and temperature).
+    THM preconditioner.
+
+    The preconditioner eliminates, by nested Schur complements: the contact tractions
+    (block diagonal), the interface and well fluxes (ILU, diagonal approximation), the
+    displacement (AMG, fixed-stress approximation), then solves pressure and
+    temperature with a two-stage CPR (AMG on pressure, then ILU on both).
 
     Convergence: the Euclidean norms of the residual below 1e-5 and of the increment
     below ``increment_tolerance``, in model units. At most 20 iterations.

@@ -6,10 +6,10 @@ from porepy.examples.geothermal_reservoir import WellBCType
 
 
 class InitialCosoBoundaryConditions:
-    """Boundary conditions for the Coso geothermal reservoir model.
+    """Boundary values of an earlier Coso initialization model (no script uses it).
 
-    We impose a displacement value scaling linearly with x and time on all boundaries
-    except the top, where we impose a zero normal traction.
+    Hydrostatic pressure, the geotherm and zero displacement on all outer faces. The
+    boundary types are defined elsewhere.
     """
 
     hydrostatic_pressure: Callable[[np.ndarray], np.ndarray]
@@ -70,8 +70,9 @@ class InitialCosoBoundaryConditions:
 class CosoBoundaryConditionsDisplacement:
     """Boundary conditions for the Coso geothermal reservoir model.
 
-    We impose a displacement value scaling linearly with x and time on all boundaries
-    except the top, where we impose a zero normal traction.
+    Dirichlet displacement on all outer faces, the top included: the boundary
+    displacement of the initialization model, plus (outside the initialization) a
+    uniform extension in x that grows linearly with x and time.
     """
 
     hydrostatic_pressure: Callable[[np.ndarray], np.ndarray]
@@ -108,7 +109,7 @@ class CosoBoundaryConditionsDisplacement:
     def bc_type_mechanics(self, sd: pp.Grid) -> pp.BoundaryConditionVectorial:
         """Boundary condition type for mechanics.
 
-        Dirichlet boundary conditions are defined on all boundaries except the top.
+        Dirichlet boundary conditions are defined on all boundaries, the top included.
 
         Parameters:
             sd: Subdomain for which to define boundary conditions.

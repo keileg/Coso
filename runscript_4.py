@@ -1,11 +1,15 @@
 """
-Real fractures enabled in run_example_3.py (0000, 0001, 0003, 0005). Wells are trimmed below the fractures they touch.
+Faults 0000, 0001, 0003 and 0005 (those enabled in run_example_3.py) and three wells,
+each trimmed 100 m below the fault it crosses. Two years of production with a shut-in
+at the end of each year.
 
-PorePy: bce2db427c0a20b9bacc799a90f12b83f5ec3d19
-pp_solvers: 1ba92eae72e0fa2c337a4d016a62a32578ccec55
+Code state: PorePy at the named state ``coso-dt``, pp_solvers ``053dfef``.
 
-Command (from coso dir):
-python runscript_4.py > runscript_4.stdout 2> runscript_4.stderr
+The lithostatic initialization needs the solver-experiment harness's well-free
+initialization (see ``LithostaticTractionInitialization``); this script's own
+``__main__`` is not supported. ``runscript_4_standalone.py`` is the same setup in one
+self-contained file, with the two-stage initialization written out, and reproduces
+the harness run attempt by attempt.
 
 """
 
@@ -96,7 +100,7 @@ TIME_STEPPER_PARAMS = {
 
 
 # ----------------------------------------------------------------------------------
-# Geometry: faults enabled in run_example_3.py plus an artificial well-tip fracture
+# Geometry: faults enabled in run_example_3.py, wells trimmed below them
 # ----------------------------------------------------------------------------------
 # Of the real Coso fault planes (point_cloud_clusters), keep those enabled in
 # run_example_3.py: 0000, 0001, 0003 and 0005.
@@ -118,19 +122,16 @@ EXCLUDE_FAULTS = [
 
 
 class TrimmedWellsFaultGeometry(FaultPlaneGeometry):
-    """Faults 0000/0001/0003/0005 and an artificial well-tip fracture.
+    """Faults 0000/0001/0003/0005, and the wells trimmed below the faults they cross.
 
-    Wells are trimmed below the fractures they touch.
-
-    The artificial fracture is a rectangle in the plane through the three well bottom
-    tips, with sides along strike (horizontal) and dip, enlarged by ``fracture_scale``
-    around the bounding rectangle of the tips. The domain covers the wells and both
-    fractures. Each (straight) well is then shortened so that it ends
-    ``well_depth_margin`` metres (measured along the well) beyond its deepest
-    intersection with a fracture; wells that intersect no fracture are left untouched.
+    Each well is a straight line from its wellhead (at the surface) to the deepest
+    point of its surveyed trajectory. The domain is the bounding box of the untrimmed
+    wells and the faults, padded by ``domain_padding_xy`` and ``domain_padding_z``.
+    Each well is then shortened so that it ends ``well_depth_margin`` metres (measured
+    along the well) beyond its deepest intersection with a fault; wells that cross no
+    fault are left untouched. Here each well crosses exactly one fault.
     """
 
-    fracture_scale = 1.3
     domain_padding_xy = 2.0e3
     domain_padding_z = 1.5e3
     well_depth_margin = 100.0  # [m]
@@ -292,7 +293,7 @@ class CosoModel(
     ScaledProjectionTangentialContactMechanicsEquation,
     PhysicalModel,  # Gravity + porepy's thermo-poromechanics.
 ):
-    """Coso reservoir with faults 0000/0001/0003/0005 and a well-tip fracture."""
+    """Coso reservoir with faults 0000/0001/0003/0005 and three wells."""
 
     @property
     def time_step_indices(self) -> np.ndarray:
