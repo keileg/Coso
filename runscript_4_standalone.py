@@ -621,7 +621,12 @@ class CappedPorosity:
 
 
 class StepLog:
-    """Write one line per time-step attempt: time, dt, Newton iterations, outcome."""
+    """Write one line per time-step attempt: time, dt, Newton iterations, outcome.
+
+    In the initialization the clock is frozen at the first data time, so the time
+    column there is constant.
+
+    """
 
     def before_nonlinear_loop(self) -> None:
         super().before_nonlinear_loop()
@@ -646,7 +651,10 @@ class StepLog:
             if new:
                 f.write("time,dt,newton_iterations,outcome\n")
             tm = self.time_manager
-            f.write(f"{tm.time!r},{tm.dt!r},{self._newton_iterations},{outcome}\n")
+            f.write(
+                f"{float(tm.time)!r},{float(tm.dt)!r},{self._newton_iterations},"
+                f"{outcome}\n"
+            )
 
 
 class CosoModel(  # type: ignore[misc]
