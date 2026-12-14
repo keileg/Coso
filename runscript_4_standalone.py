@@ -112,6 +112,9 @@ VARIABLE_BOUNDS = {"pressure": (0.0, np.inf), "temperature": (273.16, 647.0)}
 # ``fault_extensions.json`` (by ``fault_planes.py``, Coso commit a76c4ae). The numbers
 # are those passed to ``pp.PlaneFracture``, so the faults are bit-identical to those
 # of runscript_4.
+#
+# EK to agent: Restore the import of fault corners from the JSON file, as in the
+# original runscript_4.
 FAULT_CORNERS = {
     "0000": [
         [70.31487516603543, 72.05130835471988, 51.4234512819443, 49.68701809325986],
@@ -135,10 +138,13 @@ FAULT_CORNERS = {
     ],
 }
 
-# Wells as straight lines from the wellhead (at the surface) to the deepest point of
-# the surveyed trajectory (Coso ``data/wellbores.xlsx``) [m].
+# Wells as straight lines from the wellhead (at the surface) to the deepest point of the
+# surveyed trajectory (Coso ``data/wellbores.xlsx``) [m].
+
 INJECTION_WELLS = ["68-20RD"]
 PRODUCTION_WELLS = ["16A-20", "16B-20"]
+# EK to agent: Restore the import of well geometry from the Excel file, as in the original
+# runscript_4.
 WELL_ENDS = {
     "68-20RD": (
         [1147.57758262206, -3407.57270512497, 0.0],
@@ -154,12 +160,19 @@ WELL_ENDS = {
     ),
 }
 # Each well ends this far (along the well) below its deepest crossing of a fault.
+# EK: This still leaves a dangling end of the well. We could investigate whether it
+# impacts the problem conditioning.
 WELL_DEPTH_MARGIN = 100.0  # [m]
-# The domain is the bounding box of wells and faults, padded by these.
+
+# The domain is the bounding box of wells and faults, padded by these. EK: The padding
+# is applied in both directions, so the domain is 4 km wider than the bounding box of
+# wells and faults.
 DOMAIN_PADDING_XY = 2.0e3  # [m]
+# EK: Z-padding is applied only downwards.
 DOMAIN_PADDING_Z = 1.5e3  # [m]
 
 # Layers: the matrix permeability is 1000 times higher between these depths.
+# EK: Verified this is used to set matrix permeability and nothing else..
 CAPROCK_DEPTH = 1.1e3  # [m]
 RESERVOIR_DEPTH = 3e3  # [m]
 
@@ -169,6 +182,9 @@ RESERVOIR_DEPTH = 3e3  # [m]
 # Granodiorite. Sources: [1] Morrow and Lockner (2006), Physical properties of two
 # core samples from well 34-9RD2 at the Coso Geothermal Field; [2] Davatzes and
 # Hickman (2010), The feedback between stress, faulting, and fluid flow.
+#
+# EK: Restore the import of solid values from material_parameters, as in the original
+# runscript_4.
 BULK_MODULUS = 2.69e10  # [Pa], [1], Table 4
 YOUNGS_MODULUS = 7.4e10  # [Pa], [1], Table 4
 SOLID_VALUES = {
@@ -374,6 +390,9 @@ class BackgroundState:
         millimetres) does not matter: in the main run the boundary displacement enters
         the stress only through its change from the reference state.
 
+        EK note: This was introduced as part of the new initialization pipeline.
+        Emperically it seems to work, but that is all that I know of it.
+
         """
         gradient = (
             self.params["lithostatic_stress_multipliers"]
@@ -412,6 +431,8 @@ class MechanicsBoundaryConditions(BoundaryConditionsMechanicsNeumann):
     """
 
     def bc_type_mechanics(self, sd: pp.Grid) -> pp.BoundaryConditionVectorial:
+        # NOTE: The key ``lithostatic_traction_boundary`` here works as a switch between
+        # the initialization and the main run. EK: This is not robust.
         if self.params.get("lithostatic_traction_boundary", False):
             return BoundaryConditionsMechanicsNeumann.bc_type_mechanics(self, sd)
         bc = pp.BoundaryConditionVectorial(
@@ -704,6 +725,7 @@ def create_schedule() -> tuple[np.ndarray, list[tuple[float, float]], np.ndarray
 
     """
     n = int(np.ceil(FINAL_TIME / PRODUCTION_PERIOD))
+
     checkpoints = []
     for i in np.arange(1, n + 1):
         # Shut-in start, end of the shut-in ramp, start of the opening ramp, cycle end.
@@ -713,23 +735,22 @@ def create_schedule() -> tuple[np.ndarray, list[tuple[float, float]], np.ndarray
         )
         checkpoints.append(i * PRODUCTION_PERIOD - TRANSITION_DURATION)
         checkpoints.append(i * PRODUCTION_PERIOD)
+
+    # Add start of the first cycle.
     schedule = np.insert(np.array(checkpoints), 0, 0.0)
-    neumann_intervals = [
-        (
-            i * PRODUCTION_PERIOD - SHUT_IN_DURATION,
-            i * PRODUCTION_PERIOD - TRANSITION_DURATION,
-        )
-        for i in np.arange(1, n + 1)
-    ]
     # The initial shut-in, and its opening ramp.
     ramp_start = INITIAL_SHUTIN_DURATION - TRANSITION_DURATION
+
+    # Add the initial shut-in and its opening ramp to the schedule. np.unique() sorts
+    # and removes duplicates.
     schedule = np.unique(
         np.concatenate([schedule, [INITIAL_SHUTIN_DURATION, ramp_start]])
     )
-    neumann_intervals = [(0.0, ramp_start)] + neumann_intervals
+    # Store the well events (the times when the well boundary conditions change) for
+    # later use - before we add the output times to the schedule.
     well_events = schedule
 
-    # Output times: equally spaced in each production and shut-in interval.
+    # Output times are equally spaced in each production and shut-in interval.
     bin_times = []
     for i in np.arange(1, n + 1):
         prod_start = (i - 1) * PRODUCTION_PERIOD
@@ -738,7 +759,19 @@ def create_schedule() -> tuple[np.ndarray, list[tuple[float, float]], np.ndarray
         bin_times.append(
             np.linspace(prod_end, i * PRODUCTION_PERIOD, NUM_BINS_PER_INTERVAL + 1)
         )
+    # Add the output times to the schedule, and sort and remove duplicates.
     schedule = np.unique(np.concatenate([schedule] + bin_times))
+
+    # The Neumann intervals start at the beginning of the shut-in, and end at the start
+    # of the opening ramp.
+    neumann_intervals = [(0.0, ramp_start)] + [
+        (
+            i * PRODUCTION_PERIOD - SHUT_IN_DURATION,
+            i * PRODUCTION_PERIOD - TRANSITION_DURATION,
+        )
+        for i in np.arange(1, n + 1)
+    ]
+
     return schedule, neumann_intervals, np.isin(schedule, well_events)
 
 
@@ -780,6 +813,8 @@ def build_time_stepper(
 ) -> pp.time_stepper.TimeStepper:
     """One time interval per schedule interval, each with its own step limits."""
     lengths = np.diff(schedule)
+    # The time stepper's dt_start is either the transition duration at a well event, or
+    # the length of the interval divided by DT_MAX_DIVISOR.
     dt_starts = np.where(
         is_well_event[:-1], DT_START_TRANSITION, lengths / DT_MAX_DIVISOR
     )
@@ -833,6 +868,7 @@ def build_nonlinear_solver(
     """
     linear_solver = pp_solvers.IterativeLinearSolver(
         configuration_factory=pp_solvers.thm_factory,
+        # EK NOTE: GMRES performance depends on it not being restarted.
         solver_options={"gmres": {"ksp_max_it": 400, "ksp_gmres_restart": 400}},
     )
     return pp.solvers.ConstraintLineSearchNonlinearSolver(
