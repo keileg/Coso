@@ -516,7 +516,11 @@ class WellRamps(pp.PorePyModel):
             if self._transition_progress(self._shutin_start_times(name)) is None:
                 flux = self.darcy_flux([sd]).value(self.equation_system)
                 # Boundary fluxes are given along the outward normal (up at the top).
-                outwards_sign = sd.face_normals[:, face] @ np.array([0.0, 0.0, 1.0])
+                # The face normal of a well is a unit vector along an inclined well, so
+                # only the sign of its vertical component is used.
+                outwards_sign = np.sign(
+                    sd.face_normals[:, face] @ np.array([0.0, 0.0, 1.0])
+                )
                 self._cached_well_top_flux[name] = float(flux[face] * outwards_sign)
             if self._transition_progress(self._opening_start_times(name)) is None:
                 pressure = self.pressure_trace([sd]).value(self.equation_system)
