@@ -2,8 +2,11 @@
 
 The whole setup is in this file: geometry, material constants, initial and boundary
 conditions, the well schedule, the initialization, the time stepping and the solvers.
-Only PorePy and pp_solvers (porepy-iterative-solvers) are imported, besides numpy and
-scipy.
+Besides PorePy, pp_solvers (porepy-iterative-solvers), numpy and pandas, it uses three
+things from the Coso repository, in the directory of this file: the fault planes
+(``fault_planes.py``, ``point_cloud_clusters/``, ``fault_extensions.json``), the well
+trajectories (``data/wellbores.xlsx``) and the material constants
+(``material_parameters.py``). It does not use the solver-experiment harness.
 
 The run has two stages:
 
@@ -31,12 +34,14 @@ cell-size multiplier 4) attempt by attempt.
 
 """
 
+import functools
 import logging
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import porepy as pp
 import pp_solvers
 from porepy.applications.boundary_conditions.model_boundary_conditions import (
@@ -64,6 +69,10 @@ from porepy.models.contact_mechanics import (
     ScaledProjectionTangentialContactMechanicsEquation,
 )
 from porepy.viz.data_saving_model_mixin import FractureDeformationExporting
+
+# From the Coso repository, in the directory of this script.
+from fault_planes import apply_extensions, load_fault_planes
+from material_parameters import granodiorite_values
 
 logger = logging.getLogger(__name__)
 
@@ -106,59 +115,30 @@ VARIABLE_BOUNDS = {"pressure": (0.0, np.inf), "temperature": (273.16, 647.0)}
 # ----------------------------------------------------------------------------------
 # Geometry
 # ----------------------------------------------------------------------------------
-# Corners of the four faults [m], in the local frame of the field (x east, y north,
-# z up, z = 0 at the surface). Each fault is a rectangle fitted to a cluster of
-# seismic events (Coso ``point_cloud_clusters/<name>.csv``), extended as in
-# ``fault_extensions.json`` (by ``fault_planes.py``, Coso commit a76c4ae). The numbers
-# are those passed to ``pp.PlaneFracture``, so the faults are bit-identical to those
-# of runscript_4.
-#
-# EK to agent: Restore the import of fault corners from the JSON file, as in the
-# original runscript_4.
-FAULT_CORNERS = {
-    "0000": [
-        [70.31487516603543, 72.05130835471988, 51.4234512819443, 49.68701809325986],
-        [-3203.318257313503, -2403.7427096072774, -2387.286892053041, -3186.8624397592666],
-        [-1906.6105299633377, -1880.3306964547692, -2379.6432371514757, -2405.9230706600442],
-    ],
-    "0001": [
-        [457.1235089332075, 945.9266477599703, 1335.1525977141096, 846.3494588873469],
-        [-3319.9441803855984, -3145.5615717053906, -3004.6619097038592, -3179.0445183840666],
-        [-2505.2626151904356, -2687.3986598484717, -1507.9214340432375, -1325.7853893852014],
-    ],
-    "0003": [
-        [677.0728491711511, 1065.4468335939596, 1129.921663851169, 741.5476794283604],
-        [-2907.2113901139196, -3601.848167237477, -3270.3530666854654, -2575.7162895619085],
-        [-2296.451567069905, -2094.2924769169513, -1481.1299068190667, -1683.2889969720209],
-    ],
-    "0005": [
-        [181.14048381342084, 737.5041763858002, 168.63034210690859, -387.73335046547095],
-        [-3613.0248447023223, -3406.034581991345, -2003.9364372335917, -2210.9266999445695],
-        [-2360.7608431224226, -2275.6450021632095, -1755.5297339427034, -1840.6455749019165],
-    ],
-}
+# The data files are read from the directory of this script (the Coso repository).
+COSO_DIR = Path(__file__).resolve().parent
+
+# Faults. Each is a rectangle fitted to a cluster of seismic events (``point_cloud_
+# clusters/<name>.csv``), extended as in ``fault_extensions.json``; see
+# ``fault_planes.py``. Of the clusters, these four are used (0000, 0001, 0003, 0005),
+# as in runscript_4.
+EXCLUDE_FAULTS = [
+    "0002",
+    "0004",
+    "0006",
+    "0007",
+    "0008",
+    "0009",
+    "0010",
+    "0011",
+    "0012",
+]
+FAULT_EXTENSION_CONFIG = COSO_DIR / "fault_extensions.json"
 
 # Wells as straight lines from the wellhead (at the surface) to the deepest point of the
 # surveyed trajectory (Coso ``data/wellbores.xlsx``) [m].
-
 INJECTION_WELLS = ["68-20RD"]
 PRODUCTION_WELLS = ["16A-20", "16B-20"]
-# EK to agent: Restore the import of well geometry from the Excel file, as in the original
-# runscript_4.
-WELL_ENDS = {
-    "68-20RD": (
-        [1147.57758262206, -3407.57270512497, 0.0],
-        [1006.61804249114, -3429.94923782302, -2376.2208],
-    ),
-    "16A-20": (
-        [166.21687019337, -2966.98181014322, 0.0],
-        [-188.390002230124, -2710.03679019865, -2903.5248],
-    ),
-    "16B-20": (
-        [191.307067766087, -3035.76861979999, 0.0],
-        [37.3306869082735, -3009.7229960775, -3196.1328],
-    ),
-}
 # Each well ends this far (along the well) below its deepest crossing of a fault.
 # EK: This still leaves a dangling end of the well. We could investigate whether it
 # impacts the problem conditioning.
@@ -179,40 +159,9 @@ RESERVOIR_DEPTH = 3e3  # [m]
 # ----------------------------------------------------------------------------------
 # Material constants
 # ----------------------------------------------------------------------------------
-# Granodiorite. Sources: [1] Morrow and Lockner (2006), Physical properties of two
-# core samples from well 34-9RD2 at the Coso Geothermal Field; [2] Davatzes and
-# Hickman (2010), The feedback between stress, faulting, and fluid flow.
-#
-# EK: Restore the import of solid values from material_parameters, as in the original
-# runscript_4.
-BULK_MODULUS = 2.69e10  # [Pa], [1], Table 4
-YOUNGS_MODULUS = 7.4e10  # [Pa], [1], Table 4
-SOLID_VALUES = {
-    "density": 2650,  # [kg m^-3], [1], p. 5
-    "porosity": 0.01,  # [1], p. 5
-    "friction_coefficient": 0.9,  # [1], p. 6, range 0.81-1.19. The same on all faults.
-    "lame_lambda": 3
-    * BULK_MODULUS
-    * (3 * BULK_MODULUS - YOUNGS_MODULUS)
-    / (9 * BULK_MODULUS - YOUNGS_MODULUS),
-    "shear_modulus": 3
-    * BULK_MODULUS
-    * YOUNGS_MODULUS
-    / (9 * BULK_MODULUS - YOUNGS_MODULUS),
-    "biot_coefficient": 0.5,  # Assumed.
-    "dilation_angle": 0.0,  # No shear dilation.
-    "permeability": 5e-18,  # [m^2], [2], p. 1
-    "fracture_gap": 0,
-    "residual_aperture": 1e-3,  # [m]
-    "well_radius": 1.0e-1,  # [m]
-    "normal_permeability": 1e-8,  # [m^2]
-    "fracture_normal_stiffness": 1e9,  # Inactive: no elastic opening (next line).
-    "maximum_elastic_fracture_opening": 0e-3,  # [m]
-    # PorePy's granite values.
-    "thermal_conductivity": 3.1,  # [W m^-1 K^-1]
-    "specific_heat_capacity": 720.7,  # [J kg^-1 K^-1]
-    "thermal_expansion": 9.66e-06,  # [K^-1]
-}
+# Granodiorite: the values of ``material_parameters.py`` in the Coso repository, where
+# the sources are given.
+
 # PorePy's water, with the thermal expansion refitted to the density of water over the
 # temperature range of the Coso geotherm.
 FLUID_VALUES = {**pp.fluid_values.water, "thermal_expansion": 7.8745e-04}
@@ -221,6 +170,31 @@ FLUID_VALUES = {**pp.fluid_values.water, "thermal_expansion": 7.8745e-04}
 # ----------------------------------------------------------------------------------
 # Model
 # ----------------------------------------------------------------------------------
+def load_faults() -> list[pp.PlaneFracture]:
+    """The four faults, as in runscript_4 (``FaultPlaneGeometry.set_fractures``)."""
+    faults = load_fault_planes(COSO_DIR / "point_cloud_clusters", exclude=EXCLUDE_FAULTS)
+    names = [fault.fault_name for fault in faults]
+    return apply_extensions(faults, names, FAULT_EXTENSION_CONFIG)
+
+
+@functools.cache
+def well_ends() -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Wellhead (z = 0) and deepest point of the surveyed trajectory of each well [m],
+    as in runscript_4 (``TrimmedWellsFaultGeometry._well_lines``).
+
+    """
+    ends = {}
+    with pd.ExcelFile(COSO_DIR / "data" / "wellbores.xlsx") as xls:
+        for name in INJECTION_WELLS + PRODUCTION_WELLS:
+            df = pd.read_excel(xls, sheet_name=name, usecols=[3, 4, 5], skiprows=1)
+            # The file stores y, x, z with depth positive down.
+            pts = df.iloc[:, [1, 0, 2]].values.T
+            pts[2] *= -1
+            head = np.array([pts[0, 0], pts[1, 0], 0.0])
+            ends[name] = (head, pts[:, np.argmin(pts[2])])
+    return ends
+
+
 class CosoGeometry:
     """The four faults, the three wells and the domain around them.
 
@@ -233,14 +207,11 @@ class CosoGeometry:
     """
 
     def set_fractures(self) -> None:
-        self._fractures = [
-            pp.PlaneFracture(np.array(corners), check_convexity=False)
-            for corners in FAULT_CORNERS.values()
-        ]
+        self._fractures = load_faults()
 
     def set_domain(self) -> None:
         self.set_fractures()
-        well_lines = [np.column_stack(ends) for ends in WELL_ENDS.values()]
+        well_lines = [np.column_stack(ends) for ends in well_ends().values()]
         points = np.hstack([*well_lines, *(frac.pts for frac in self._fractures)])
         self._domain = pp.Domain(
             bounding_box={
@@ -257,7 +228,7 @@ class CosoGeometry:
         wells = []
         if self.params["use_wells"]:
             for name in INJECTION_WELLS + PRODUCTION_WELLS:
-                top, bottom = (np.array(end, dtype=float) for end in WELL_ENDS[name])
+                top, bottom = well_ends()[name]
                 crossings = [
                     t
                     for frac in self._fractures
@@ -992,7 +963,7 @@ def model_parameters(neumann_intervals: list[tuple[float, float]]) -> dict:
         "file_name": "coso",
         "folder_name": str(OUTPUT_FOLDER),
         "material_constants": {
-            "solid": pp.SolidConstants(**SOLID_VALUES),
+            "solid": pp.SolidConstants(**granodiorite_values),
             "fluid": pp.FluidComponent(**FLUID_VALUES),
         },
         "units": pp.Units(m=1.0e0, kg=1.0e9, K=1.0),
