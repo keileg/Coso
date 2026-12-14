@@ -1,4 +1,5 @@
 *.vtu
+*.pyc
 *.pvd
 *.pptx
 *.msh
