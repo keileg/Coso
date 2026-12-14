@@ -4,55 +4,51 @@ Line numbers refer to the version of `runscript_4_standalone.py` committed toget
 this file. References of the form `porepy/...:N` are to PorePy at the named state
 `coso-dt` (commit `f24eb4a2f`, worktree `/workdir/porepy-coso-dt/src/porepy`).
 
-The file holds the whole setup of runscript_4 at grid multiplier 4, without the
-solver-experiment harness. It reproduces the harness run `lith_conversion/rs4_m4`
-attempt by attempt over the two years:
-
-- Initialization: 17 time steps, 43 Newton iterations.
-- Main run: 363 attempts, of which 358 converged and 5 failed, 1532 Newton iterations.
-- Every attempt took the same number of iterations, and every step the same dt.
-- The initialized state is bit-identical.
+The file holds the whole Coso setup at grid multiplier 4. It reads the fault planes
+(`fault_planes.py`, `point_cloud_clusters/`, `fault_extensions.json`), the well
+trajectories (`data/wellbores.xlsx`) and the rock constants (`material_parameters.py`)
+from the directory it sits in.
 
 The code state is PorePy `coso-dt` with pp_solvers `053dfef`. The well schedule, the
 variable cap and the time-step rule are not on PorePy's `develop`. Run it
-single-threaded (module docstring, [L18-L30](runscript_4_standalone.py#L18-L30)).
+single-threaded (module docstring, [L21-L30](runscript_4_standalone.py#L21-L30)).
 
 ## Map of the file
 
 | Part | Lines |
 |---|---|
-| Run settings: schedule, strain rate, mesh, time stepping, variable cap | [L71-L104](runscript_4_standalone.py#L71-L104) |
-| Geometry data: fault corners, wells, padding, layers | [L106-L164](runscript_4_standalone.py#L106-L164) |
-| Material constants | [L166-L202](runscript_4_standalone.py#L166-L202) |
-| Model mixins | [L208-L655](runscript_4_standalone.py#L208-L655) |
-| The model class (MRO order is significant) | [L658-L685](runscript_4_standalone.py#L658-L685) |
-| Schedule and well schedule | [L691-L775](runscript_4_standalone.py#L691-L775) |
-| Time stepper | [L778-L813](runscript_4_standalone.py#L778-L813) |
-| Nonlinear and linear solver | [L819-L850](runscript_4_standalone.py#L819-L850) |
-| From the initialized state to the main run | [L856-L947](runscript_4_standalone.py#L856-L947) |
-| Model parameters, the two stages, `__main__` | [L953-L1049](runscript_4_standalone.py#L953-L1049) |
+| Run settings: schedule, strain rate, mesh, time stepping, variable cap | [L77-L110](runscript_4_standalone.py#L77-L110) |
+| Geometry data: fault and well files, padding, layers | [L112-L154](runscript_4_standalone.py#L112-L154) |
+| Material constants (rock: `material_parameters.py`; fluid) | [L156-L164](runscript_4_standalone.py#L156-L164) |
+| Model mixins | [L195-L644](runscript_4_standalone.py#L195-L644) |
+| The model class (MRO order is significant) | [L647-L674](runscript_4_standalone.py#L647-L674) |
+| Schedule and well schedule | [L680-L776](runscript_4_standalone.py#L680-L776) |
+| Time stepper | [L779-L816](runscript_4_standalone.py#L779-L816) |
+| Nonlinear and linear solver | [L822-L854](runscript_4_standalone.py#L822-L854) |
+| From the initialized state to the main run | [L860-L951](runscript_4_standalone.py#L860-L951) |
+| Model parameters, the two stages, `__main__` | [L957-L1053](runscript_4_standalone.py#L957-L1053) |
 
 ## 1. Boundary conditions
 
 | Field | Outer boundary (all six sides) | Wellheads (top face of each well) | Initialization vs main run | Where |
 |---|---|---|---|---|
-| Pressure / Darcy flux | Dirichlet, hydrostatic pressure. It is integrated from atmospheric pressure at z = 0 with the model's density ρ(p, T) along the geotherm. | Open: Dirichlet, the scheduled wellhead pressure. Shut: Neumann, zero flux. The switches are ramped (section 2). | Same on the outer boundary. No wells in the initialization. | Type: PorePy default, Dirichlet on all boundary faces (`porepy/models/fluid_mass_balance.py:429`). Values: `hydrostatic_pressure` [L339](runscript_4_standalone.py#L339), via `HydrostaticBoundaryPressureValues` (`porepy/applications/boundary_conditions/model_boundary_conditions.py:666`). Wells: below. |
-| Temperature / Fourier flux | Dirichlet, the geotherm: 20 °C at the surface, 150 K/km down to 1.1 km, then 20 K/km. | Open: Dirichlet, the scheduled wellhead temperature. Shut: Neumann, zero flux. Not ramped. | Same on the outer boundary. | `temperature_at_depth` [L319](runscript_4_standalone.py#L319), via `ThermalGradientBoundaryTemperatureValues` (`model_boundary_conditions.py:746`). |
+| Pressure / Darcy flux | Dirichlet, hydrostatic pressure. It is integrated from atmospheric pressure at z = 0 with the model's density ρ(p, T) along the geotherm. | Open: Dirichlet, the scheduled wellhead pressure. Shut: Neumann, zero flux. The switches are ramped (section 2). | Same on the outer boundary. No wells in the initialization. | Type: PorePy default, Dirichlet on all boundary faces (`porepy/models/fluid_mass_balance.py:429`). Values: `hydrostatic_pressure` [L323](runscript_4_standalone.py#L323), via `HydrostaticBoundaryPressureValues` (`porepy/applications/boundary_conditions/model_boundary_conditions.py:666`). Wells: below. |
+| Temperature / Fourier flux | Dirichlet, the geotherm: 20 °C at the surface, 150 K/km down to 1.1 km, then 20 K/km. | Open: Dirichlet, the scheduled wellhead temperature. Shut: Neumann, zero flux. Not ramped. | Same on the outer boundary. | `temperature_at_depth` [L303](runscript_4_standalone.py#L303), via `ThermalGradientBoundaryTemperatureValues` (`model_boundary_conditions.py:746`). |
 | Enthalpy (advective) flux | Dirichlet type on all faces (PorePy default). The upwinded inflow carries the boundary temperature. | Dirichlet type also during shut-ins. This has no effect once the ramped Darcy flux is zero. | Same | `porepy/models/energy_balance.py:719` |
-| Mechanics | **Initialization:** Neumann, the lithostatic total traction, zero at the surface, scaled by multipliers (0.62, 1.55, 1.0) in (x, y, z). Three anchor faces against rigid motion sit at the top edge of the west, south and east sides. **Main run:** Dirichlet on all faces, the top included. The boundary is held at the initialized displacement plus an extension in x, u_x = 1e-6/yr · (x − x_min) · t. | – | They differ, as described in the previous column. | `MechanicsBoundaryConditions` [L396-L441](runscript_4_standalone.py#L396-L441): type [L414](runscript_4_standalone.py#L414), values [L423](runscript_4_standalone.py#L423). Lithostatic traction: `model_boundary_conditions.py:551`. Anchors: `model_boundary_conditions.py:332`, `:391`. Multipliers [L968](runscript_4_standalone.py#L968), strain rate [L84](runscript_4_standalone.py#L84). |
-| Fault faces of the matrix | Dirichlet (`internal_to_dirichlet`), coupled to the faults through the interfaces. | – | Same | [L420](runscript_4_standalone.py#L420) |
+| Mechanics | **Initialization:** Neumann, the lithostatic total traction, zero at the surface, scaled by multipliers (0.62, 1.55, 1.0) in (x, y, z). Three anchor faces against rigid motion sit at the top edge of the west, south and east sides. **Main run:** Dirichlet on all faces, the top included. The boundary is held at the initialized displacement plus an extension in x, u_x = 1e-6/yr · (x − x_min) · t. | – | They differ, as described in the previous column. | `MechanicsBoundaryConditions` [L383-L430](runscript_4_standalone.py#L383-L430): type [L401](runscript_4_standalone.py#L401), values [L412](runscript_4_standalone.py#L412). Lithostatic traction: `model_boundary_conditions.py:551`. Anchors: `model_boundary_conditions.py:332`, `:391`. Multipliers [L972](runscript_4_standalone.py#L972), strain rate [L90](runscript_4_standalone.py#L90). |
+| Fault faces of the matrix | Dirichlet (`internal_to_dirichlet`), coupled to the faults through the interfaces. | – | Same | [L409](runscript_4_standalone.py#L409) |
 
 **Main-run boundary displacement.** The main run's Dirichlet data are
-`displacement_from_depth` plus the extension ([L368](runscript_4_standalone.py#L368)).
+`displacement_from_depth` plus the extension ([L352](runscript_4_standalone.py#L352)).
 They enter the stress only through their change from the reference state, which
 `set_main_run_reference` sets at the start of the main run
-([L926](runscript_4_standalone.py#L926)). The boundary therefore stays where the
+([L930](runscript_4_standalone.py#L930)). The boundary therefore stays where the
 initialization left it, apart from the extension.
 
 **Initial conditions.**
 - Pressure: hydrostatic.
 - Temperature: the geotherm.
-- Displacement: `displacement_from_depth` ([L434](runscript_4_standalone.py#L434)).
+- Displacement: `displacement_from_depth` ([L423](runscript_4_standalone.py#L423)).
 
 In the main run, all of these are overwritten by the initialized state, except in the
 wells (section 4).
@@ -63,17 +59,19 @@ All three wells switch at the same times. 1 year = 365 days.
 
 | Period [days] | Wellhead BC | Notes |
 |---|---|---|
-| 0 – 1.917 | Neumann, zero flux (shut) | Initial shut-in. Intervals: [L725-L729](runscript_4_standalone.py#L725-L729). |
+| 0 – 1.917 | Neumann, zero flux (shut) | Initial shut-in. Intervals: [L735-L741](runscript_4_standalone.py#L735-L741). |
 | 1.917 – 2 | Dirichlet | Opening ramp: the wellhead pressure goes linearly from its last converged value to the scheduled value. |
 | 2 – 362 | Dirichlet (production) | |
-| 362 – 364.917 | Neumann (shut-in) | Over the first 2 h the wellhead flux is ramped from its last converged value to zero. |
+| 362 – 362.083 | Neumann (shut-in ramp) | The wellhead flux is ramped from its last converged value to zero over 2 h. |
+| 362.083 – 364.917 | Neumann, zero flux (shut) | |
 | 364.917 – 365 | Dirichlet | Opening ramp |
 | 365 – 727 | Dirichlet (production) | |
-| 727 – 729.917 | Neumann (shut-in) | Flux ramp over the first 2 h |
+| 727 – 727.083 | Neumann (shut-in ramp) | The wellhead flux is ramped from its last converged value to zero over 2 h. |
+| 727.083 – 729.917 | Neumann, zero flux (shut) | |
 | 729.917 – 730 | Dirichlet | Opening ramp, then the run ends. |
 
 Scheduled values when a well is open, in `well_schedule`
-([L745-L775](runscript_4_standalone.py#L745-L775)):
+([L746-L776](runscript_4_standalone.py#L746-L776)):
 
 | Well | Pressure | Temperature |
 |---|---|---|
@@ -81,12 +79,12 @@ Scheduled values when a well is open, in `well_schedule`
 | Producers 16A-20, 16B-20 | atmospheric | 475 K |
 
 - **Schedule lengths:** production, shut-in and ramp durations are set at
-  [L76-L81](runscript_4_standalone.py#L76-L81).
+  [L82-L87](runscript_4_standalone.py#L82-L87).
 - **Schedule construction:** `create_schedule`
-  ([L691](runscript_4_standalone.py#L691)).
-- **Ramps:** `WellRamps` ([L444-L546](runscript_4_standalone.py#L444-L546)). The
-  pressure ramp is at [L511](runscript_4_standalone.py#L511), the flux ramp at
-  [L532](runscript_4_standalone.py#L532).
+  ([L680](runscript_4_standalone.py#L680)).
+- **Ramps:** `WellRamps` ([L433-L535](runscript_4_standalone.py#L433-L535)). The
+  pressure ramp is at [L500](runscript_4_standalone.py#L500), the flux ramp at
+  [L521](runscript_4_standalone.py#L521).
 - **Switching between Dirichlet and Neumann:** PorePy's `NeumannWellBCsFirstTimeInterval`
   (`porepy/examples/geothermal_reservoir.py:310`).
 - **Wellhead values:** PorePy's `WellBoundaryConditions`
@@ -100,19 +98,19 @@ Scheduled values when a well is open, in `well_schedule`
 
 | Item | Value | Where |
 |---|---|---|
-| Faults | Four: 0000, 0001, 0003 and 0005. Each is a rectangle fitted to a cluster of seismic events and extended (`fault_extensions.json`). The corners are the exact inputs to `pp.PlaneFracture`, so the faults are bit-identical to runscript_4's. | `FAULT_CORNERS` [L115-L136](runscript_4_standalone.py#L115-L136), `set_fractures` [L219](runscript_4_standalone.py#L219) |
-| Domain | The bounding box of wells and faults, padded by 2 km horizontally and 1.5 km at the bottom. The top is at z = 0. | `set_domain` [L225](runscript_4_standalone.py#L225), padding [L159-L160](runscript_4_standalone.py#L159-L160) |
-| Grid 4 sizes | 2846 matrix cells. Faults 0000, 0001, 0003 and 0005 have 46, 80, 58 and 113 cells. There are three fault intersection lines (6, 5 and 1 cells), three wells (7 cells each) and three well–fault junction points. | Mesh sizes [L87-L90](runscript_4_standalone.py#L87-L90) |
+| Faults | Four: 0000, 0001, 0003 and 0005. Each is a rectangle fitted to a cluster of seismic events and extended (`fault_extensions.json`). They are loaded by `fault_planes.load_fault_planes` and `apply_extensions`. | `EXCLUDE_FAULTS` [L122-L132](runscript_4_standalone.py#L122-L132), `load_faults` [L170](runscript_4_standalone.py#L170), `set_fractures` [L206](runscript_4_standalone.py#L206) |
+| Domain | The bounding box of wells and faults, padded by 2 km horizontally and 1.5 km at the bottom. The top is at z = 0. | `set_domain` [L209](runscript_4_standalone.py#L209), padding [L147-L149](runscript_4_standalone.py#L147-L149) |
+| Grid 4 sizes | 2846 matrix cells. Faults 0000, 0001, 0003 and 0005 have 46, 80, 58 and 113 cells. There are three fault intersection lines (6, 5 and 1 cells), three wells (7 cells each) and three well–fault junction points. | Mesh sizes [L93-L96](runscript_4_standalone.py#L93-L96) |
 | Connectivity | One continuous path: injector → 0003 → 0001 → 0005 → both producers. Fault 0000 hangs off 0005. At grid 4 the link between 0001 and 0005 is a single intersection cell. | |
 
 ## 4. Initialization
 
-The initialization is two stages, written out in the file; there is no harness.
+The initialization has two stages, written out in the file.
 
-**Stage 1 (`initialize`, [L984-L1012](runscript_4_standalone.py#L984-L1012)).**
+**Stage 1 (`initialize`, [L988-L1016](runscript_4_standalone.py#L988-L1016)).**
 - **Model:** `CosoModel` without wells (`use_wells: False`), with lithostatic Neumann
   tractions (`lithostatic_traction_boundary: True`) and no extension
-  ([L999-L1002](runscript_4_standalone.py#L999-L1002)).
+  ([L1003-L1006](runscript_4_standalone.py#L1003-L1006)).
 - **Pipeline:** PorePy's `initialization_pipeline` (`porepy/applications/initialization/initialization.py:437`).
   It time steps a simplified subclass of the model, with constant porosity and no shear
   dilation (`initialization.py:167`). Its clock is frozen at the main run's first data
@@ -120,20 +118,20 @@ The initialization is two stages, written out in the file; there is no harness.
 - **Time stepping:** dt grows from 1 s to 1 year, up to 1000 years (`initialization.py:75`).
 - **Stopping:** the run stops at a steady state, reached no earlier than 1 year. A steady
   state means rates below 100 Pa/yr, 1 K/yr and 1 cm/yr (`initialization.py:146-148`), and
-  a residual below 1e-5 ([L1008-L1009](runscript_4_standalone.py#L1008-L1009)).
-- **Increment tolerance:** 1e-5 ([L1007](runscript_4_standalone.py#L1007)).
+  a residual below 1e-5 ([L1012-L1013](runscript_4_standalone.py#L1012-L1013)).
+- **Increment tolerance:** 1e-5 ([L1011](runscript_4_standalone.py#L1011)).
 - **Result:** the steady state becomes the initial state and the reference state, the
   reference stress included. It is saved to `<out>/initialization/steady_state.npz` and
   reused by a later run if it still fits the model.
 
-**Stage 2 set-up (`prepare_main_run`, [L1015-L1028](runscript_4_standalone.py#L1015-L1028)).**
+**Stage 2 set-up (`prepare_main_run`, [L1019-L1032](runscript_4_standalone.py#L1019-L1032)).**
 1. Build the model with wells and Dirichlet mechanics, and run `prepare_simulation`.
-2. `copy_initialized_state` ([L896](runscript_4_standalone.py#L896)) copies every array
+2. `copy_initialized_state` ([L900](runscript_4_standalone.py#L900)) copies every array
    of every grid of the stage-1 model into the same grid of the main model, matched by a
-   grid signature ([L856-L893](runscript_4_standalone.py#L856-L893)). The arrays include
+   grid signature ([L860-L897](runscript_4_standalone.py#L860-L897)). The arrays include
    variables, boundary values and reference values. The grid ids differ between the two
    models, but the meshes are identical.
-3. `set_main_run_reference` ([L926](runscript_4_standalone.py#L926)) makes the copied
+3. `set_main_run_reference` ([L930](runscript_4_standalone.py#L930)) makes the copied
    state the reference for the variables, and the main run's own Dirichlet data the
    reference for the boundary values. The reference stress stays the one from stage 1.
 
@@ -148,12 +146,12 @@ The initialization is two stages, written out in the file; there is no harness.
 
 | Item | Value | Where |
 |---|---|---|
-| Friction law | Coulomb. The bound is −F·t_n, with constant F = 0.9 on all faults and no cohesion. | [L177](runscript_4_standalone.py#L177); `porepy/models/constitutive_laws.py:4134` (`CoulombFrictionBound`) |
-| Tangential contact equation | Scaled projection formulation | `ScaledProjectionTangentialContactMechanicsEquation`, [L680](runscript_4_standalone.py#L680); `porepy/models/contact_mechanics.py:246` |
-| Dilation | None (dilation angle 0) | [L187](runscript_4_standalone.py#L187) |
-| Elastic normal opening | None (maximum opening 0). The normal stiffness is therefore inactive. | [L193-L194](runscript_4_standalone.py#L193-L194) |
-| Fault permeability | Cubic law with a residual aperture of 1 mm | [L190](runscript_4_standalone.py#L190), `CubicLawPermeability` [L674](runscript_4_standalone.py#L674) |
-| Line search | Contact-constraint line search (`ConstraintLineSearchNonlinearSolver`), with `ContactIndicators` | [L838-L849](runscript_4_standalone.py#L838-L849), [L675](runscript_4_standalone.py#L675) |
+| Friction law | Coulomb. The bound is −F·t_n, with constant F = 0.9 on all faults and no cohesion. | [friction_coefficient](material_parameters.py#L34); `porepy/models/constitutive_laws.py:4134` (`CoulombFrictionBound`) |
+| Tangential contact equation | Scaled projection formulation | `ScaledProjectionTangentialContactMechanicsEquation`, [L669](runscript_4_standalone.py#L669); `porepy/models/contact_mechanics.py:246` |
+| Dilation | None (dilation angle 0) | [dilation_angle](material_parameters.py#L42) |
+| Elastic normal opening | None (maximum opening 0). The normal stiffness is therefore inactive. | [fracture_normal_stiffness](material_parameters.py#L49), [maximum_elastic_fracture_opening](material_parameters.py#L50) |
+| Fault permeability | Cubic law with a residual aperture of 1 mm | [residual_aperture](material_parameters.py#L45), `CubicLawPermeability` [L663](runscript_4_standalone.py#L663) |
+| Line search | Contact-constraint line search (`ConstraintLineSearchNonlinearSolver`), with `ContactIndicators` | [L842-L853](runscript_4_standalone.py#L842-L853), [L664](runscript_4_standalone.py#L664) |
 
 The stress state that friction acts on comes from the lithostatic initialization, so
 per-fault slip tendency follows from the multipliers (0.62, 1.55, 1.0) and the fault
@@ -162,22 +160,22 @@ orientations.
 ## 6. Well geometry
 
 - **Shape:** each well is a straight line from its wellhead at z = 0 to the deepest
-  point of its surveyed trajectory ([L140-L155](runscript_4_standalone.py#L140-L155)).
+  point of its surveyed trajectory (`well_ends` [L178-L191](runscript_4_standalone.py#L178-L191), reading `data/wellbores.xlsx`).
 - **Trimming:** each well is cut 100 m along its length below its deepest crossing of a
-  fault (`set_well_network` [L240](runscript_4_standalone.py#L240),
-  [L157](runscript_4_standalone.py#L157)).
+  fault (`set_well_network` [L224](runscript_4_standalone.py#L224),
+  [L142](runscript_4_standalone.py#L142)).
 - **Crossings:** each well crosses exactly one fault. The injector 68-20RD crosses 0003;
   the producers 16A-20 and 16B-20 cross 0005.
 - **No well extends further:** below its crossing, each well ends in a 100 m dead-end
   stub.
 - **Coupling:** PorePy's wells exchange no fluid with the matrix. Each well couples to
   the model only at its one well–fault junction, so the stub below it carries no flow.
-- **Permeability:** r²/8 = 1.25e-3 m² (Hagen–Poiseuille, r = 0.1 m; `HagenPoiseuilleWellPermeability` [L567](runscript_4_standalone.py#L567)).
+- **Permeability:** r²/8 = 1.25e-3 m² (Hagen–Poiseuille, r = 0.1 m; `HagenPoiseuilleWellPermeability` [L556](runscript_4_standalone.py#L556)).
 
 ## Time stepping, solvers and material
 
-**Time stepping** (`build_time_stepper` [L778](runscript_4_standalone.py#L778), settings
-[L92-L100](runscript_4_standalone.py#L92-L100)):
+**Time stepping** (`build_time_stepper` [L779](runscript_4_standalone.py#L779), settings
+[L98-L106](runscript_4_standalone.py#L98-L106)):
 - **Intervals:** one time interval per schedule interval.
 - **First step:** dt starts at 10 s where a well BC changes; elsewhere it starts at half
   the interval.
@@ -186,22 +184,22 @@ orientations.
   `porepy/time_stepper/time_step_constraint.py:137`) and is multiplied by 0.2 after a
   failed attempt, with at most 10 attempts per step.
 
-**Nonlinear solver** ([L819](runscript_4_standalone.py#L819)):
+**Nonlinear solver** ([L822](runscript_4_standalone.py#L822)):
 - **Convergence:** the Euclidean norm of the residual below 1e-5 and of the increment
   below 1e-8 (main run) or 1e-5 (initialization), in model units.
 - **Iterations:** at most 20.
 - **Variable cap:** pressure ≥ 0 and 273.16 K ≤ T ≤ 647 K, in SI units
-  ([L104](runscript_4_standalone.py#L104), applied by
+  ([L110](runscript_4_standalone.py#L110), applied by
   `porepy/models/solution_strategy.py:399`).
 
-**Linear solver** ([L834-L837](runscript_4_standalone.py#L834-L837)):
+**Linear solver** ([L837-L841](runscript_4_standalone.py#L837-L841)):
 - **Method:** GMRES with at most 400 iterations and no restart, preconditioned by
   pp_solvers' THM preconditioner.
 - **Preconditioner stages:** nested Schur complements over contact, interface and well
   fluxes, then mechanics (AMG, fixed stress), then a two-stage CPR for pressure and
   temperature.
 
-**Material** ([L166-L202](runscript_4_standalone.py#L166-L202)):
+**Material** (rock: `granodiorite_values`, [material_parameters.py L31-L50](material_parameters.py#L31-L50); fluid: [L156-L164](runscript_4_standalone.py#L156-L164)):
 
 | Rock (granodiorite) | Value |
 |---|---|
@@ -210,18 +208,18 @@ orientations.
 | Density | 2650 kg/m³ |
 | Porosity | 0.01 |
 | Biot coefficient | 0.5 |
-| Matrix permeability | 5e-18 m², ×1000 between 1.1 km and 3 km depth (`LayeredPermeability` [L549](runscript_4_standalone.py#L549)) |
+| Matrix permeability | 5e-18 m², ×1000 between 1.1 km and 3 km depth (`LayeredPermeability` [L538](runscript_4_standalone.py#L538)) |
 | Thermal values | PorePy's granite |
 
 - **Fluid:** PorePy's water, with the thermal expansion refitted to 7.87e-4 1/K.
-- **Units:** kg is scaled by 1e9 ([L962](runscript_4_standalone.py#L962)).
+- **Units:** kg is scaled by 1e9 ([L966](runscript_4_standalone.py#L966)).
 
 **Output:**
 - Paraview files at every accepted time step in `<out>/` (PorePy's default with no
   `times_to_export`). The schedule's extra points only make the time stepping hit those
   times.
 - One line per time-step attempt (time, dt, Newton iterations, outcome) in
-  `<out>/steps.csv`, from `StepLog` ([L621](runscript_4_standalone.py#L621)).
+  `<out>/steps.csv`, from `StepLog` ([L610](runscript_4_standalone.py#L610)).
 - For stage 1, the same in `<out>/initialization_initialization/`.
 
 ## Class composition check

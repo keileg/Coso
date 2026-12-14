@@ -6,7 +6,7 @@ Besides PorePy, pp_solvers (porepy-iterative-solvers), numpy and pandas, it uses
 things from the Coso repository, in the directory of this file: the fault planes
 (``fault_planes.py``, ``point_cloud_clusters/``, ``fault_extensions.json``), the well
 trajectories (``data/wellbores.xlsx``) and the material constants
-(``material_parameters.py``). It does not use the solver-experiment harness.
+(``material_parameters.py``).
 
 The run has two stages:
 
@@ -28,9 +28,6 @@ PETSc and hypre) make the iterates depend on the thread count::
 
     OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MKL_DYNAMIC=FALSE \\
         python runscript_4_standalone.py [output_folder]
-
-This file reproduces the harness run ``lith_conversion/rs4_m4`` (runscript_4,
-cell-size multiplier 4) attempt by attempt.
 
 """
 
@@ -120,8 +117,8 @@ COSO_DIR = Path(__file__).resolve().parent
 
 # Faults. Each is a rectangle fitted to a cluster of seismic events (``point_cloud_
 # clusters/<name>.csv``), extended as in ``fault_extensions.json``; see
-# ``fault_planes.py``. Of the clusters, these four are used (0000, 0001, 0003, 0005),
-# as in runscript_4.
+# ``fault_planes.py``. Of the clusters, only 0000, 0001, 0003 and 0005 are used; the
+# others are excluded.
 EXCLUDE_FAULTS = [
     "0002",
     "0004",
@@ -171,7 +168,7 @@ FLUID_VALUES = {**pp.fluid_values.water, "thermal_expansion": 7.8745e-04}
 # Model
 # ----------------------------------------------------------------------------------
 def load_faults() -> list[pp.PlaneFracture]:
-    """The four faults, as in runscript_4 (``FaultPlaneGeometry.set_fractures``)."""
+    """The four faults: the fitted planes with the extensions applied."""
     faults = load_fault_planes(COSO_DIR / "point_cloud_clusters", exclude=EXCLUDE_FAULTS)
     names = [fault.fault_name for fault in faults]
     return apply_extensions(faults, names, FAULT_EXTENSION_CONFIG)
@@ -179,8 +176,8 @@ def load_faults() -> list[pp.PlaneFracture]:
 
 @functools.cache
 def well_ends() -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Wellhead (z = 0) and deepest point of the surveyed trajectory of each well [m],
-    as in runscript_4 (``TrimmedWellsFaultGeometry._well_lines``).
+    """Wellhead (z = 0) and deepest point of the surveyed trajectory of each well [m].
+    The wellhead is at the surface.
 
     """
     ends = {}
