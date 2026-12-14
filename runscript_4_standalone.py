@@ -2,29 +2,46 @@
 
 The whole setup is in this file: geometry, material constants, initial and boundary
 conditions, the well schedule, the initialization, the time stepping and the solvers.
-Besides PorePy, pp_solvers (porepy-iterative-solvers), numpy and pandas, it uses three
-things from the Coso repository, in the directory of this file: the fault planes
-(``fault_planes.py``, ``point_cloud_clusters/``, ``fault_extensions.json``), the well
-trajectories (``data/wellbores.xlsx``) and the material constants
-(``material_parameters.py``).
+It uses three things from the Coso repository, in the directory of this file: the
+fault planes (``fault_planes.py``, ``point_cloud_clusters/``,
+``fault_extensions.json``), the well trajectories (``data/wellbores.xlsx``) and the
+material constants (``material_parameters.py``).
+
+Requirements: PorePy and pp_solvers at the commits below, numpy, scipy, pandas and
+openpyxl (to read the ``.xlsx`` file), and petsc4py with a PETSc built with hypre (the
+preconditioner of pp_solvers uses hypre's AMG).
 
 The run has two stages:
 
 1. Initialization, without wells. The model is time stepped to a steady state under
    lithostatic tractions on the outer boundary, with PorePy's initialization pipeline.
    The steady state is the initial state and the reference state.
-2. Main run, with the wells. The steady state of stage 1 is copied into a model with
-   wells; the outer boundary is then held in place (Dirichlet), apart from a slow
-   tectonic extension. The wells are shut for two days, then operated for two years:
-   production, with a three-day shut-in at the end of each year.
+2. Main run, with the wells, over two years (730 days). The steady state of stage 1 is
+   copied into a model with wells; the outer boundary is then held in place
+   (Dirichlet), apart from a slow tectonic extension. The wells are shut for the first
+   two days, then produce until a three-day shut-in at the end of each year. The run
+   ends at the end of the second shut-in.
 
-Code state: PorePy at the named state ``coso-dt`` and pp_solvers ``053dfef``. The well
-schedule (``WellInterval`` and its boundary-condition classes), the variable cap
-``variable_bounds`` and the time-step rule ``ScaledTargetNonlinearIterations`` are not
-on PorePy's ``develop``.
+Code state:
 
-Run single-threaded: threaded reductions in BLAS (MKL also does the arithmetic inside
-PETSc and hypre) make the iterates depend on the thread count::
+- PorePy: ``https://github.com/keileg/porepy``, branch
+  ``agent/thm-solvers/coso-dtcontrol``, commit ``f24eb4a2f``.
+- pp_solvers: ``https://github.com/pmgbergen/porepy-iterative-solvers``, branch
+  ``linear-solve-not-converged``, commit ``053dfef``. This commit is not on the
+  ``develop`` branch of pp_solvers.
+
+The script does not run on PorePy's ``develop``, which currently lacks: the well
+schedule (``WellInterval``, ``WellBCType``; the classes
+``NeumannWellBCsFirstTimeInterval`` and ``WellBoundaryConditions`` exist there, but
+without schedules), the variable cap ``variable_bounds``, the time-step rule
+``ScaledTargetNonlinearIterations``, and the status ``LinearSolverStatusNotConverged``
+that pp_solvers ``053dfef`` imports. The PorePy commit also changes Newton's behaviour:
+an iteration whose increment was capped is never accepted as converged, and the update
+from a failed linear solve is not applied.
+
+Run single-threaded. With a threaded BLAS (MKL, for instance, which may also back the
+arithmetic inside PETSc and hypre), reductions make the iterates depend on the thread
+count::
 
     OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MKL_DYNAMIC=FALSE \\
         python runscript_4_standalone.py [output_folder]
@@ -141,7 +158,9 @@ PRODUCTION_WELLS = ["16A-20", "16B-20"]
 # impacts the problem conditioning.
 WELL_DEPTH_MARGIN = 100.0  # [m]
 
-# The domain is the bounding box of wells and faults, padded by these. EK: The padding
+# The domain is the bounding box of the faults and of the full surveyed wells (before
+# they are cut at WELL_DEPTH_MARGIN), padded by these. The bottom is thus set by the
+# deepest survey point (16B-20, 3196 m), not by the model's wells. EK: The padding
 # is applied in both directions, so the domain is 4 km wider than the bounding box of
 # wells and faults.
 DOMAIN_PADDING_XY = 2.0e3  # [m]
@@ -177,7 +196,12 @@ def load_faults() -> list[pp.PlaneFracture]:
 @functools.cache
 def well_ends() -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Wellhead (z = 0) and deepest point of the surveyed trajectory of each well [m].
-    The wellhead is at the surface.
+
+    The wellhead is put at z = 0, the elevation of the Coso reference point (1344 m
+    above sea level, see ``fault_planes.py``), not at the well's own elevation (the
+    survey of 68-20RD starts about 100 m below it). Its x and y come from the second
+    survey point, since ``read_excel`` takes the first row after ``skiprows`` as the
+    header; it is within 0.3 m of the first.
 
     """
     ends = {}
@@ -197,7 +221,7 @@ class CosoGeometry:
 
     The wells are cut ``WELL_DEPTH_MARGIN`` below their deepest crossing of a fault
     (each crosses exactly one). A well is coupled to the rest of the model only where it
-    meets a fault: PorePy's wells exchange no fluid with the matrix.
+    meets a fault: PorePy's wells exchange neither fluid nor heat with the matrix.
 
     With the model parameter ``use_wells`` set to False, the model has no wells.
 
@@ -301,8 +325,8 @@ class BackgroundState:
     """
 
     def temperature_at_depth(self, depth: np.ndarray) -> np.ndarray:
-        """Bilinear geotherm: 150 K/km down to 1.1 km, 20 K/km below (Davatzes and
-        Hickman), from the surface temperature (20 C)."""
+        """Piecewise linear geotherm: 150 K/km down to 1.1 km, 20 K/km below (Davatzes
+        and Hickman), from the surface temperature (20 C)."""
         gradient1 = self.units.convert_units(150e-3, "K*m^-1")
         gradient2 = self.units.convert_units(20e-3, "K*m^-1")
         return np.where(
@@ -387,14 +411,15 @@ class MechanicsBoundaryConditions(BoundaryConditionsMechanicsNeumann):
     all outer faces carry the lithostatic total stress of
     ``LithostaticBoundaryStressValues`` (zero at the surface), except three anchor faces
     against rigid motion, at the top edge of the west, south and east sides, with some
-    displacement components fixed (``BoundaryConditionsMechanicsNeumann``). The
-    initialized stress then has the anisotropy of ``lithostatic_stress_multipliers``.
+    displacement components fixed (``BoundaryConditionsMechanicsNeumann``). The stress
+    on the outer boundary then has the anisotropy of ``lithostatic_stress_multipliers``.
 
     Otherwise (main run), all outer faces, the top included, are Dirichlet. The
     boundary data enter the stress only through their change from the reference
-    state, which is set at the start of the main run (``set_main_run_reference``). So
-    the boundary stays at the initialized displacement, plus a uniform extension in x,
-    ``u_x = strain_rate * (x - x_min) * t``.
+    state, which is set at the start of the main run (``set_main_run_reference``) from
+    the data at the end of the first time step, t0 + dt0. So the boundary stays at the
+    initialized displacement, plus a uniform extension in x,
+    ``u_x = strain_rate * (x - x_min) * (t - t0 - dt0)``.
 
     """
 
@@ -688,8 +713,8 @@ def create_schedule() -> tuple[np.ndarray, list[tuple[float, float]], np.ndarray
 
     Returns:
         The schedule [s]; the Neumann intervals ``(start, end)``; for each schedule
-        point, whether a well boundary condition changes there (True) or it is only an
-        output time (False).
+        point, whether a well boundary condition or its ramp starts or ends there
+        (True), or it is only a point the time stepping must hit (False).
 
     """
     n = int(np.ceil(FINAL_TIME / PRODUCTION_PERIOD))
@@ -718,7 +743,7 @@ def create_schedule() -> tuple[np.ndarray, list[tuple[float, float]], np.ndarray
     # later use - before we add the output times to the schedule.
     well_events = schedule
 
-    # Output times are equally spaced in each production and shut-in interval.
+    # Extra points, equally spaced in each production and shut-in interval.
     bin_times = []
     for i in np.arange(1, n + 1):
         prod_start = (i - 1) * PRODUCTION_PERIOD
@@ -727,7 +752,7 @@ def create_schedule() -> tuple[np.ndarray, list[tuple[float, float]], np.ndarray
         bin_times.append(
             np.linspace(prod_end, i * PRODUCTION_PERIOD, NUM_BINS_PER_INTERVAL + 1)
         )
-    # Add the output times to the schedule, and sort and remove duplicates.
+    # Add the extra points to the schedule, and sort and remove duplicates.
     schedule = np.unique(np.concatenate([schedule] + bin_times))
 
     # The Neumann intervals start at the beginning of the shut-in, and end at the start
@@ -781,8 +806,9 @@ def build_time_stepper(
 ) -> pp.time_stepper.TimeStepper:
     """One time interval per schedule interval, each with its own step limits."""
     lengths = np.diff(schedule)
-    # The time stepper's dt_start is either the transition duration at a well event, or
-    # the length of the interval divided by DT_MAX_DIVISOR.
+    # The time stepper's dt_start is either DT_START_TRANSITION at a well event, or the
+    # length of the interval divided by DT_MAX_DIVISOR. At the start of an interval, the
+    # time-step rule then scales dt_start by the iteration count of the previous step.
     dt_starts = np.where(
         is_well_event[:-1], DT_START_TRANSITION, lengths / DT_MAX_DIVISOR
     )
@@ -830,8 +856,11 @@ def build_nonlinear_solver(
     displacement (AMG, fixed-stress approximation), then solves pressure and
     temperature with a two-stage CPR (AMG on pressure, then ILU on both).
 
-    Convergence: the Euclidean norms of the residual below 1e-5 and of the increment
-    below ``increment_tolerance``, in model units. At most 20 iterations.
+
+    Convergence: the root mean square (Euclidean norm divided by the square root of the
+    vector length) of the residual below 1e-5 and of the increment below
+    ``increment_tolerance``, in model units, and no entry of the increment capped by
+    ``VARIABLE_BOUNDS``. At most 20 iterations.
 
     """
     linear_solver = pp_solvers.IterativeLinearSolver(
