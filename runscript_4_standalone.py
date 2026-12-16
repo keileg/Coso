@@ -118,7 +118,7 @@ NUM_BINS_PER_INTERVAL = 3  # Extra output times per production / shut-in interva
 BOUNDARY_STRAIN_RATE = 1.0e-6
 
 # Mesh. The multiplier scales all cell sizes; 1 is the original Coso mesh.
-CELL_SIZE_MULTIPLIER = 4.0
+CELL_SIZE_MULTIPLIER = 3.0
 CELL_SIZE_BOUNDARY = 318.0 * CELL_SIZE_MULTIPLIER  # [m]
 CELL_SIZE_FRACTURE = 76.0 * CELL_SIZE_MULTIPLIER  # [m]
 CELL_SIZE_MIN = 38.0 * CELL_SIZE_MULTIPLIER  # [m]
@@ -1030,6 +1030,29 @@ def model_parameters(neumann_intervals: list[tuple[float, float]]) -> dict:
     }
 
 
+def build_initialization_time_manager() -> pp.TimeManager:
+    def interval(t_start, dt_start, name, dt_max=None):
+        return pp.time_stepper.TimeInterval.create(
+            t_start=t_start,
+            dt_start=dt_start,
+            dt_max=dt_max,
+            dt_min=1.0 * pp.SECOND,
+            constraints=[pp.time_stepper.TargetNonlinearIterations()],
+            name=name,
+        )
+
+    return pp.TimeManager(
+        pp.time_stepper.Schedule(
+            intervals=[
+                interval(0, pp.DAY, "first day", dt_max=pp.DAY),
+                interval(pp.DAY, pp.YEAR, "first year"),
+                interval(pp.YEAR, 100 * pp.YEAR, "to steady state"),
+            ],
+            t_end=200 * pp.YEAR,
+        )
+    )
+
+
 def initialize(model_params: dict, time_manager: pp.TimeManager) -> CosoModel:
     """Stage 1: the steady state without wells, under lithostatic tractions.
 
@@ -1056,7 +1079,7 @@ def initialize(model_params: dict, time_manager: pp.TimeManager) -> CosoModel:
         nonlinear_solver=build_nonlinear_solver(increment_tolerance=1e-5),
         rate_tolerances=default_rate_tolerances(init_model),
         residual_tolerances=defaultdict(lambda: 1e-5),
-        time_manager=default_initialization_time_manager(),
+        time_manager=build_initialization_time_manager(),
     )
     return init_model
 
@@ -1081,8 +1104,10 @@ def with_tuned_friction(model_params: dict, init_model: CosoModel) -> dict:
 
 
 def record_run_config(
-    model_params: dict, init_model: CosoModel, schedule: np.ndarray,
-    neumann_intervals: list[tuple[float, float]], is_well_event: np.ndarray,
+    model_params: dict,
+    schedule: np.ndarray,
+    neumann_intervals: list[tuple[float, float]],
+    is_well_event: np.ndarray,
 ) -> None:
     """Write ``<folder>/run_config.json``: parameters, schedule, friction, code state."""
     state_file = (
@@ -1149,9 +1174,7 @@ if __name__ == "__main__":
         model_params, build_time_stepper(schedule, is_well_event).time_manager
     )
     model_params = with_tuned_friction(model_params, init_model)
-    record_run_config(
-        model_params, init_model, schedule, neumann_intervals, is_well_event
-    )
+    record_run_config(model_params, schedule, neumann_intervals, is_well_event)
     time_stepper = build_time_stepper(schedule, is_well_event)
     model = prepare_main_run(model_params, init_model, time_stepper.time_manager)
     pp.ModelRunner(
