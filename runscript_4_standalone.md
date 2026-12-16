@@ -1,11 +1,7 @@
 # The Coso setup of `runscript_4_standalone.py`
 
 Line numbers refer to the version of `runscript_4_standalone.py` committed together with
-this file. References of the form `porepy/...:N` are to PorePy at commit `f24eb4a2f`
-(`https://github.com/keileg/porepy`, branch `agent/thm-solvers/coso-dtcontrol`), and
-`pp_solvers/...:N` to pp_solvers at commit `053dfef`
-(`https://github.com/pmgbergen/porepy-iterative-solvers`, branch
-`linear-solve-not-converged`).
+this file.
 
 The file holds the whole Coso setup at grid multiplier 4. It reads the fault planes
 (`fault_planes.py`, `point_cloud_clusters/`, `fault_extensions.json`), the well

@@ -24,8 +24,8 @@ The run has two stages:
 
 Code state:
 
-- PorePy: ``https://github.com/keileg/porepy``, branch
-  ``agent/thm-solvers/coso-dtcontrol``, commit ``f24eb4a2f``.
+- PorePy: ``https://github.com/pmgbergen/porepy``, branch
+  ``coso-dt-control``, commit ``f24eb4a2f``.
 - pp_solvers: ``https://github.com/pmgbergen/porepy-iterative-solvers``, branch
   ``linear-solve-not-converged``, commit ``053dfef``. This commit is not on the
   ``develop`` branch of pp_solvers.
@@ -188,7 +188,9 @@ FLUID_VALUES = {**pp.fluid_values.water, "thermal_expansion": 7.8745e-04}
 # ----------------------------------------------------------------------------------
 def load_faults() -> list[pp.PlaneFracture]:
     """The four faults: the fitted planes with the extensions applied."""
-    faults = load_fault_planes(COSO_DIR / "point_cloud_clusters", exclude=EXCLUDE_FAULTS)
+    faults = load_fault_planes(
+        COSO_DIR / "point_cloud_clusters", exclude=EXCLUDE_FAULTS
+    )
     names = [fault.fault_name for fault in faults]
     return apply_extensions(faults, names, FAULT_EXTENSION_CONFIG)
 
@@ -312,9 +314,7 @@ class WellRoles:
         return well is not None and well.tags["well_name"] in self.injection_well_names
 
     def is_production_well(self, well: pp.Well | None) -> bool:
-        return (
-            well is not None and well.tags["well_name"] in self.production_well_names
-        )
+        return well is not None and well.tags["well_name"] in self.production_well_names
 
 
 class BackgroundState:
