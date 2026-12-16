@@ -481,6 +481,58 @@ class HeterogeneousPermeabilitySpecification:
         # return np.logical_and.reduce((zone_x, zone_y, zone_z))
 
 
+def back_compute_friction_coefficient(
+    init_model,
+    sds,
+    floor_value=1e-3,
+    eps=1e-3,
+    min_normal_traction_ratio=1e-3,
+):
+    """Smallest friction coefficient keeping the initial contact state sticking.
+
+    Returns the maximum of |t_t| / |t_n| over the cells of ``sds``, plus ``eps``,
+    bounded below by ``floor_value``.
+
+    Raises:
+        ValueError: If the normal traction is tensile or nearly zero (smaller in
+            magnitude than ``min_normal_traction_ratio`` times its largest magnitude)
+            in any cell. The ratio is then meaningless or dominated by round-off, and
+            the coefficient would be arbitrary.
+
+    """
+    traction = init_model.evaluate_and_scale(sds, "contact_traction", "-").reshape(
+        (3, -1), order="F"
+    )
+    normal = np.abs(traction[-1, :])
+    threshold = min_normal_traction_ratio * np.max(normal, initial=0.0)
+    bad = (traction[-1, :] >= 0) | (normal <= threshold) | (normal == 0)
+    if np.any(bad):
+        frac_nums = sorted({getattr(sd, "frac_num", "?") for sd in sds})
+        raise ValueError(
+            f"Cannot back-compute the friction coefficient for fracture(s) "
+            f"{frac_nums}: {int(bad.sum())} of {bad.size} cells have tensile or "
+            f"almost zero normal contact traction (|t_n| <= {threshold:.3e} Pa, "
+            f"largest |t_n| = {normal.max():.3e} Pa). The ratio |t_t|/|t_n| would be "
+            "meaningless. Check the initialization (open fracture? wrong "
+            "tractions?), or lower min_normal_traction_ratio if this is intended."
+        )
+    friction_coeff = (
+        np.max(np.linalg.norm(traction[:-1], axis=0) / normal) + eps
+    )
+    return np.maximum(friction_coeff, floor_value)
+
+
+def compute_friction_coefficients_each_fracture(init_model, floor_value=1e-3, eps=1e-3):
+    """Per-fracture ``{str(frac_num): coefficient}``, see
+    :func:`back_compute_friction_coefficient`."""
+    friction_coeffs = {}
+    for sd in init_model.mdg.subdomains(dim=2):
+        friction_coeffs[str(sd.frac_num)] = back_compute_friction_coefficient(
+            init_model, [sd], floor_value=floor_value, eps=eps
+        )
+    return friction_coeffs
+
+
 class HeterogeneousFrictionCoefficient:
     """Mixin giving each fracture its own (back-computed) friction coefficient.
 
@@ -489,7 +541,7 @@ class HeterogeneousFrictionCoefficient:
     ``params["heterogeneous_friction_coefficient"]``. Expects
     ``params["friction_coefficients"]`` to be a ``{str(frac_num): value}`` mapping
     covering every fracture, e.g. from
-    :func:`run_example_3.compute_friction_coefficients_each_fracture`.
+    :func:`compute_friction_coefficients_each_fracture`.
     """
 
     def friction_coefficient(self, subdomains: list[pp.Grid]) -> pp.ad.Operator:

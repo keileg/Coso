@@ -87,8 +87,17 @@ from porepy.viz.data_saving_model_mixin import FractureDeformationExporting
 # From the Coso repository, in the directory of this script.
 from fault_planes import apply_extensions, load_fault_planes
 from material_parameters import granodiorite_values
+from physical_model import (
+    HeterogeneousFrictionCoefficient,
+    compute_friction_coefficients_each_fracture,
+)
 
 logger = logging.getLogger(__name__)
+
+# Friction tuning: physical lower bound for granodiorite, and the margin above the
+# back-computed value.
+MIN_FRICTION = 0.2
+FRICTION_EPS = 5e-3
 
 # ----------------------------------------------------------------------------------
 # Run settings
@@ -686,6 +695,7 @@ class CosoModel(  # type: ignore[misc]
     MechanicsBoundaryConditions,
     # Constitutive laws, geometry, exporting.
     LayeredPermeability,
+    HeterogeneousFrictionCoefficient,  # Per-fracture values, see with_tuned_friction().
     FractureDeformationExporting,
     CosoGeometry,
     HagenPoiseuilleWellPermeability,
@@ -1049,6 +1059,25 @@ def initialize(model_params: dict, time_manager: pp.TimeManager) -> CosoModel:
     return init_model
 
 
+def with_tuned_friction(model_params: dict, init_model: CosoModel) -> dict:
+    """Per-fracture friction coefficients back-computed from the initialized state.
+
+    Each fracture gets the smallest coefficient that keeps its initial contact state
+    sticking (plus ``FRICTION_EPS``), but not below ``MIN_FRICTION``. Raises if the
+    normal traction is tensile or almost zero, where the back-computation fails.
+
+    """
+    coefficients = compute_friction_coefficients_each_fracture(
+        init_model, floor_value=MIN_FRICTION, eps=FRICTION_EPS
+    )
+    logger.info("Friction coefficients from the initialization: %s", coefficients)
+    return {
+        **model_params,
+        "heterogeneous_friction_coefficient": True,
+        "friction_coefficients": coefficients,
+    }
+
+
 def prepare_main_run(
     model_params: dict, init_model: CosoModel, time_manager: pp.TimeManager
 ) -> CosoModel:
@@ -1076,6 +1105,7 @@ if __name__ == "__main__":
     init_model = initialize(
         model_params, build_time_stepper(schedule, is_well_event).time_manager
     )
+    model_params = with_tuned_friction(model_params, init_model)
     time_stepper = build_time_stepper(schedule, is_well_event)
     model = prepare_main_run(model_params, init_model, time_stepper.time_manager)
     pp.ModelRunner(

@@ -23,6 +23,8 @@ from porepy.models.contact_mechanics import (
 from material_parameters import granodiorite_values
 from physical_model import (
     HeterogeneousFrictionCoefficient,
+    back_compute_friction_coefficient,
+    compute_friction_coefficients_each_fracture,
     HeterogeneousPermeabilitySpecification,
     PhysicalModel,
     HagenPoiseuilleWellPermeability,
@@ -656,25 +658,6 @@ def save_run_config(folder_name: str, **config) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as f:
         json.dump(config, f, indent=2, default=_json_default)
-
-
-def back_compute_friction_coefficient(init_model, sds, floor_value=1e-3, eps=1e-3):
-    traction = init_model.evaluate_and_scale(sds, "contact_traction", "-").reshape(
-        (3, -1), order="F"
-    )
-    friction_coeff = (
-        np.max(np.linalg.norm(traction[:-1], axis=0) / np.abs(traction[-1, :])) + eps
-    )
-    return np.maximum(friction_coeff, floor_value)
-
-
-def compute_friction_coefficients_each_fracture(init_model, floor_value=1e-3, eps=1e-3):
-    friction_coeffs = {}
-    for sd in init_model.mdg.subdomains(dim=2):
-        friction_coeffs[str(sd.frac_num)] = back_compute_friction_coefficient(
-            init_model, [sd], floor_value=floor_value, eps=eps
-        )
-    return friction_coeffs
 
 
 def check_initialization_converged(
