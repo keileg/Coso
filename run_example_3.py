@@ -30,6 +30,7 @@ from physical_model import (
     HagenPoiseuilleWellPermeability,
     CosoBackgroundValues,
 )
+from run_config import save_run_config
 from diff_tpfa import DarcysLawAdEverywhere
 from time_stepping import reset_time_io, time_steppers_coso
 
@@ -619,45 +620,6 @@ def log_summary(velocity: float, period: float, with_production: bool):
     logger.info(f"  Production period: {period} years")
     logger.info(f"  With production: {with_production}")
     logger.info("=" * 80)
-
-
-def _json_default(obj):
-    """Best-effort fallback encoder for values json.dump can't handle natively.
-
-    Used for dumping run configuration (which mixes plain Python/numpy values with
-    porepy dataclass-like objects such as SolidConstants) for later reference. Never
-    raises: anything not otherwise handled falls back to its repr string, so this can
-    always be used safely without risking losing the whole dump over one odd value.
-    """
-    if isinstance(obj, np.ndarray):
-        return obj.tolist()
-    if isinstance(obj, np.integer):
-        return int(obj)
-    if isinstance(obj, np.floating):
-        return float(obj)
-    if isinstance(obj, Path):
-        return str(obj)
-    if callable(obj):
-        return repr(obj)
-    if hasattr(obj, "__dict__"):
-        return vars(obj)
-    try:
-        return repr(obj)
-    except Exception:
-        return f"<unrepresentable {type(obj).__name__}>"
-
-
-def save_run_config(folder_name: str, **config) -> None:
-    """Dump a best-effort JSON snapshot of a run's configuration for later reference.
-
-    Not a faithful reconstruction recipe (some values, e.g. callables, only survive
-    as their repr), but enough to see at a glance what parameters, schedule, and
-    material values a given output folder corresponds to.
-    """
-    path = Path(folder_name) / "run_config.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as f:
-        json.dump(config, f, indent=2, default=_json_default)
 
 
 def check_initialization_converged(

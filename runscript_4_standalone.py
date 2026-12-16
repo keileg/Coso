@@ -52,6 +52,7 @@ import functools
 import logging
 import sys
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -87,6 +88,7 @@ from porepy.viz.data_saving_model_mixin import FractureDeformationExporting
 # From the Coso repository, in the directory of this script.
 from fault_planes import apply_extensions, load_fault_planes
 from material_parameters import granodiorite_values
+from run_config import code_versions, save_run_config
 from physical_model import (
     HeterogeneousFrictionCoefficient,
     compute_friction_coefficients_each_fracture,
@@ -1078,6 +1080,47 @@ def with_tuned_friction(model_params: dict, init_model: CosoModel) -> dict:
     }
 
 
+def record_run_config(
+    model_params: dict, init_model: CosoModel, schedule: np.ndarray,
+    neumann_intervals: list[tuple[float, float]], is_well_event: np.ndarray,
+) -> None:
+    """Write ``<folder>/run_config.json``: parameters, schedule, friction, code state."""
+    state_file = (
+        Path(model_params["folder_name"]) / "initialization" / "steady_state.npz"
+    )
+    save_run_config(
+        model_params["folder_name"],
+        model_params=model_params,
+        schedule=schedule,
+        neumann_intervals=neumann_intervals,
+        is_well_event=is_well_event,
+        friction_tuning={
+            "min_friction": MIN_FRICTION,
+            "eps": FRICTION_EPS,
+            "friction_coefficients": model_params["friction_coefficients"],
+        },
+        time_stepping={
+            "dt_start_transition": DT_START_TRANSITION,
+            "dt_min": DT_MIN,
+            "dt_max_divisor": DT_MAX_DIVISOR,
+            "target_iterations": TARGET_ITERATIONS,
+            "retry_factor": RETRY_FACTOR,
+            "max_attempts": MAX_ATTEMPTS,
+        },
+        initialization_state={
+            "path": str(state_file),
+            "modified": datetime.fromtimestamp(state_file.stat().st_mtime).isoformat()
+            if state_file.exists()
+            else None,
+        },
+        code_versions=code_versions(
+            coso=COSO_DIR,
+            porepy=Path(pp.__file__).parent,
+            pp_solvers=Path(pp_solvers.__file__).parent,
+        ),
+    )
+
+
 def prepare_main_run(
     model_params: dict, init_model: CosoModel, time_manager: pp.TimeManager
 ) -> CosoModel:
@@ -1106,6 +1149,9 @@ if __name__ == "__main__":
         model_params, build_time_stepper(schedule, is_well_event).time_manager
     )
     model_params = with_tuned_friction(model_params, init_model)
+    record_run_config(
+        model_params, init_model, schedule, neumann_intervals, is_well_event
+    )
     time_stepper = build_time_stepper(schedule, is_well_event)
     model = prepare_main_run(model_params, init_model, time_stepper.time_manager)
     pp.ModelRunner(
