@@ -14,3 +14,5 @@ example*.csv
 gmsh_frac_file.geo_unrolled
 gmsh_frac_file.geo_unrolled.xao
 linear_system_dumps/
+*.npz
+**steps.csv

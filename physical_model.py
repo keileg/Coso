@@ -379,9 +379,7 @@ class CosoBackgroundValues:
         # Displacement gradient set to .1 mm/km.
         # For the moment, we use a constant gradient in each direction.
         gradient = (
-            self.params.get(
-                "lithostatic_stress_multipliers", np.array([1.0, 1.0, 1.0])
-            )
+            self.params.get("lithostatic_stress_multipliers", np.array([1.0, 1.0, 1.0]))
             * (
                 self.solid.density * (1 - self.solid.porosity)
                 + self.fluid.reference_component.density * self.solid.porosity
@@ -485,13 +483,15 @@ def back_compute_friction_coefficient(
     init_model,
     sds,
     floor_value=1e-3,
-    eps=1e-3,
+    target_slip_tendency=0.99,
     min_normal_traction_ratio=1e-3,
 ):
-    """Smallest friction coefficient keeping the initial contact state sticking.
+    """Friction coefficient placing the initial contact state at a target slip tendency.
 
-    Returns the maximum of |t_t| / |t_n| over the cells of ``sds``, plus ``eps``,
-    bounded below by ``floor_value``.
+    Returns ``max(|t_t| / |t_n|) / target_slip_tendency`` over the cells of ``sds``,
+    bounded below by ``floor_value``. The most critical cell of the fracture then
+    starts at slip tendency ``target_slip_tendency``, which for a value just below one
+    is the smallest coefficient keeping the initial contact state sticking.
 
     Raises:
         ValueError: If the normal traction is tensile or nearly zero (smaller in
@@ -517,18 +517,27 @@ def back_compute_friction_coefficient(
             "tractions?), or lower min_normal_traction_ratio if this is intended."
         )
     friction_coeff = (
-        np.max(np.linalg.norm(traction[:-1], axis=0) / normal) + eps
+        np.max(np.linalg.norm(traction[:-1], axis=0) / normal) / target_slip_tendency
     )
     return np.maximum(friction_coeff, floor_value)
 
 
-def compute_friction_coefficients_each_fracture(init_model, floor_value=1e-3, eps=1e-3):
+def compute_friction_coefficients_each_fracture(
+    init_model,
+    floor_value=1e-3,
+    target_slip_tendency=0.99,
+    min_normal_traction_ratio=1e-3,
+):
     """Per-fracture ``{str(frac_num): coefficient}``, see
     :func:`back_compute_friction_coefficient`."""
     friction_coeffs = {}
     for sd in init_model.mdg.subdomains(dim=2):
         friction_coeffs[str(sd.frac_num)] = back_compute_friction_coefficient(
-            init_model, [sd], floor_value=floor_value, eps=eps
+            init_model,
+            [sd],
+            floor_value=floor_value,
+            target_slip_tendency=target_slip_tendency,
+            min_normal_traction_ratio=min_normal_traction_ratio,
         )
     return friction_coeffs
 

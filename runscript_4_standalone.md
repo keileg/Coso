@@ -160,7 +160,8 @@ The initialization has two stages, written out in the file.
 
 | Item | Value | Where |
 |---|---|---|
-| Friction law | Coulomb. The bound is −F·t_n, with constant F = 0.9 on all faults and no cohesion. | [friction_coefficient](material_parameters.py#L34); `porepy/models/constitutive_laws.py:4134` (`CoulombFrictionBound`) |
+| Friction law | Coulomb. The bound is −F·t_n, no cohesion. | `porepy/models/constitutive_laws.py:4134` (`CoulombFrictionBound`) |
+| Friction coefficient | Per fault, back-computed from the initialized state: F = max(|t_t|/|t_n|) / `TARGET_SLIP_TENDENCY`, floored at `MIN_FRICTION` = 0.1 (physical lower bound for granodiorite). Each fault therefore starts at slip tendency 0.99 at its most critical cell, unless held up by the floor. The values used are written to `<out>/run_config.json`. | `with_tuned_friction` [L1090](runscript_4_standalone.py#L1090), `back_compute_friction_coefficient` [physical_model.py:484](physical_model.py#L484) |
 | Tangential contact equation | Scaled projection formulation | `ScaledProjectionTangentialContactMechanicsEquation`, [L698](runscript_4_standalone.py#L698); `porepy/models/contact_mechanics.py:246` |
 | Dilation | None (dilation angle 0) | [dilation_angle](material_parameters.py#L42) |
 | Elastic normal opening | None (maximum opening 0). The normal stiffness is therefore inactive. | [fracture_normal_stiffness](material_parameters.py#L49), [maximum_elastic_fracture_opening](material_parameters.py#L50) |

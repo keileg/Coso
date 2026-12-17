@@ -1044,7 +1044,9 @@ if __name__ == "__main__":
                 minimum_friction = 0.2  # Physical lower bound for granodiorite SOURCE
                 if HETEROGENEOUS_FRICTION_COEFFICIENTS:
                     friction_coeffs = compute_friction_coefficients_each_fracture(
-                        init_model, floor_value=minimum_friction, eps=5e-3
+                        init_model,
+                        floor_value=minimum_friction,
+                        target_slip_tendency=0.99,
                     )
                     model_params["friction_coefficients"] = friction_coeffs
                     logger.info("=" * 80)

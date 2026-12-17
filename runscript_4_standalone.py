@@ -96,10 +96,10 @@ from physical_model import (
 
 logger = logging.getLogger(__name__)
 
-# Friction tuning: physical lower bound for granodiorite, and the margin above the
-# back-computed value.
-MIN_FRICTION = 0.2
-FRICTION_EPS = 5e-3
+# Friction tuning: physical lower bound for granodiorite, and the slip tendency the
+# most critical cell of each fault starts at.
+MIN_FRICTION = 0.1
+TARGET_SLIP_TENDENCY = 0.99
 
 # ----------------------------------------------------------------------------------
 # Run settings
@@ -1090,13 +1090,16 @@ def initialize(model_params: dict, time_manager: pp.TimeManager) -> CosoModel:
 def with_tuned_friction(model_params: dict, init_model: CosoModel) -> dict:
     """Per-fracture friction coefficients back-computed from the initialized state.
 
-    Each fracture gets the smallest coefficient that keeps its initial contact state
-    sticking (plus ``FRICTION_EPS``), but not below ``MIN_FRICTION``. Raises if the
-    normal traction is tensile or almost zero, where the back-computation fails.
+    Each fracture gets the coefficient putting its most critical cell at
+    ``TARGET_SLIP_TENDENCY``, but not below ``MIN_FRICTION``. Fractures held up by the
+    lower bound start below the target. Raises if the normal traction is tensile or
+    almost zero, where the back-computation fails.
 
     """
     coefficients = compute_friction_coefficients_each_fracture(
-        init_model, floor_value=MIN_FRICTION, eps=FRICTION_EPS
+        init_model,
+        floor_value=MIN_FRICTION,
+        target_slip_tendency=TARGET_SLIP_TENDENCY,
     )
     logger.info("Friction coefficients from the initialization: %s", coefficients)
     return {
@@ -1124,7 +1127,7 @@ def record_run_config(
         is_well_event=is_well_event,
         friction_tuning={
             "min_friction": MIN_FRICTION,
-            "eps": FRICTION_EPS,
+            "target_slip_tendency": TARGET_SLIP_TENDENCY,
             "friction_coefficients": model_params["friction_coefficients"],
         },
         time_stepping={
