@@ -485,13 +485,20 @@ def back_compute_friction_coefficient(
     floor_value=1e-3,
     target_slip_tendency=0.99,
     min_normal_traction_ratio=1e-3,
+    cellwise=False,
 ):
     """Friction coefficient placing the initial contact state at a target slip tendency.
 
-    Returns ``max(|t_t| / |t_n|) / target_slip_tendency`` over the cells of ``sds``,
-    bounded below by ``floor_value``. The most critical cell of the fracture then
-    starts at slip tendency ``target_slip_tendency``, which for a value just below one
-    is the smallest coefficient keeping the initial contact state sticking.
+    By default returns the scalar ``max(|t_t| / |t_n|) / target_slip_tendency`` over
+    the cells of ``sds``, bounded below by ``floor_value``. The most critical cell of
+    the fracture then starts at slip tendency ``target_slip_tendency``, which for a
+    value just below one is the smallest coefficient keeping the initial contact state
+    sticking.
+
+    If ``cellwise`` is True, returns instead the array ``(|t_t| / |t_n|) /
+    target_slip_tendency`` with one entry per cell (in the order of ``sds``), again
+    bounded below by ``floor_value``. Every cell then starts at the target slip
+    tendency, unless held up by the lower bound.
 
     Raises:
         ValueError: If the normal traction is tensile or nearly zero (smaller in
@@ -516,9 +523,11 @@ def back_compute_friction_coefficient(
             "meaningless. Check the initialization (open fracture? wrong "
             "tractions?), or lower min_normal_traction_ratio if this is intended."
         )
-    friction_coeff = (
-        np.max(np.linalg.norm(traction[:-1], axis=0) / normal) / target_slip_tendency
-    )
+    slip_tendency = np.linalg.norm(traction[:-1], axis=0) / normal
+    if cellwise:
+        friction_coeff = slip_tendency / target_slip_tendency
+    else:
+        friction_coeff = np.max(slip_tendency) / target_slip_tendency
     return np.maximum(friction_coeff, floor_value)
 
 
@@ -527,9 +536,11 @@ def compute_friction_coefficients_each_fracture(
     floor_value=1e-3,
     target_slip_tendency=0.99,
     min_normal_traction_ratio=1e-3,
+    cellwise=False,
 ):
     """Per-fracture ``{str(frac_num): coefficient}``, see
-    :func:`back_compute_friction_coefficient`."""
+    :func:`back_compute_friction_coefficient`. Coefficients are arrays with one entry
+    per cell if ``cellwise`` is True, scalars otherwise."""
     friction_coeffs = {}
     for sd in init_model.mdg.subdomains(dim=2):
         friction_coeffs[str(sd.frac_num)] = back_compute_friction_coefficient(
@@ -538,6 +549,7 @@ def compute_friction_coefficients_each_fracture(
             floor_value=floor_value,
             target_slip_tendency=target_slip_tendency,
             min_normal_traction_ratio=min_normal_traction_ratio,
+            cellwise=cellwise,
         )
     return friction_coeffs
 
@@ -549,7 +561,8 @@ class HeterogeneousFrictionCoefficient:
     above: a plain mixin sharing ``self`` with the model, gated by
     ``params["heterogeneous_friction_coefficient"]``. Expects
     ``params["friction_coefficients"]`` to be a ``{str(frac_num): value}`` mapping
-    covering every fracture, e.g. from
+    covering every fracture, where each value is a scalar or an array with one entry
+    per cell of that fracture, e.g. from
     :func:`compute_friction_coefficients_each_fracture`.
     """
 
@@ -577,7 +590,13 @@ class HeterogeneousFrictionCoefficient:
                     f"frac_num={sd.frac_num}. 'friction_coefficients' must cover "
                     "every fracture subdomain passed to friction_coefficient()."
                 )
-            vals.append(np.full(sd.num_cells, friction_coefficients[key]))
+            val = np.asarray(friction_coefficients[key], dtype=float)
+            if val.ndim > 0 and val.shape != (sd.num_cells,):
+                raise ValueError(
+                    f"Friction coefficient for fracture frac_num={sd.frac_num} has "
+                    f"shape {val.shape}, expected a scalar or ({sd.num_cells},)."
+                )
+            vals.append(np.broadcast_to(val, (sd.num_cells,)))
         return pp.wrap_as_dense_ad_array(
             np.hstack(vals),
             name="heterogeneous_friction_coefficient",

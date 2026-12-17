@@ -100,6 +100,9 @@ logger = logging.getLogger(__name__)
 # most critical cell of each fault starts at.
 MIN_FRICTION = 0.1
 TARGET_SLIP_TENDENCY = 0.99
+# False: one coefficient per fault, set by its most critical cell. True: one per cell,
+# putting every cell at the target slip tendency (subject to MIN_FRICTION).
+CELLWISE_FRICTION = FALSE
 
 # ----------------------------------------------------------------------------------
 # Run settings
@@ -149,7 +152,7 @@ COSO_DIR = Path(__file__).resolve().parent
 EXCLUDE_FAULTS = [
     "0002",
     "0004",
-    # "0006", # Intersects 5. Favourable for shut-in?
+    "0006",  # Intersects 5. Favourable for shut-in?
     "0007",
     "0008",
     "0009",
@@ -193,7 +196,12 @@ RESERVOIR_DEPTH = 3e3  # [m]
 FLUID_VALUES = {**pp.fluid_values.water, "thermal_expansion": 7.8745e-04}
 
 _num_fracs = 13 - len(EXCLUDE_FAULTS)
-default_folder = f"standalone/num_faults_{_num_fracs}/cell_size_{CELL_SIZE_MULTIPLIER}"
+# Runs predating the cellwise option have no friction specification in folder name.
+_friction = "/friction_per_cell" if CELLWISE_FRICTION else "/friction_per_fracture"
+default_folder = (
+    f"standalone/num_faults_{_num_fracs}/cell_size_{CELL_SIZE_MULTIPLIER}" + _friction
+)
+
 OUTPUT_FOLDER = Path(sys.argv[1] if len(sys.argv) > 1 else default_folder)
 
 
@@ -1092,14 +1100,16 @@ def with_tuned_friction(model_params: dict, init_model: CosoModel) -> dict:
 
     Each fracture gets the coefficient putting its most critical cell at
     ``TARGET_SLIP_TENDENCY``, but not below ``MIN_FRICTION``. Fractures held up by the
-    lower bound start below the target. Raises if the normal traction is tensile or
-    almost zero, where the back-computation fails.
+    lower bound start below the target. With ``CELLWISE_FRICTION``, each cell gets its
+    own coefficient instead. Raises if the normal traction is tensile or almost zero,
+    where the back-computation fails.
 
     """
     coefficients = compute_friction_coefficients_each_fracture(
         init_model,
         floor_value=MIN_FRICTION,
         target_slip_tendency=TARGET_SLIP_TENDENCY,
+        cellwise=CELLWISE_FRICTION,
     )
     logger.info("Friction coefficients from the initialization: %s", coefficients)
     return {
@@ -1128,6 +1138,7 @@ def record_run_config(
         friction_tuning={
             "min_friction": MIN_FRICTION,
             "target_slip_tendency": TARGET_SLIP_TENDENCY,
+            "cellwise": CELLWISE_FRICTION,
             "friction_coefficients": model_params["friction_coefficients"],
         },
         time_stepping={
