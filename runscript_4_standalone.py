@@ -104,7 +104,6 @@ FRICTION_EPS = 5e-3
 # ----------------------------------------------------------------------------------
 # Run settings
 # ----------------------------------------------------------------------------------
-OUTPUT_FOLDER = Path(sys.argv[1] if len(sys.argv) > 1 else "runscript_4_standalone")
 
 # Schedule.
 FINAL_TIME = 2 * pp.YEAR
@@ -150,7 +149,7 @@ COSO_DIR = Path(__file__).resolve().parent
 EXCLUDE_FAULTS = [
     "0002",
     "0004",
-    "0006",
+    # "0006", # Intersects 5. Favourable for shut-in?
     "0007",
     "0008",
     "0009",
@@ -192,6 +191,10 @@ RESERVOIR_DEPTH = 3e3  # [m]
 # PorePy's water, with the thermal expansion refitted to the density of water over the
 # temperature range of the Coso geotherm.
 FLUID_VALUES = {**pp.fluid_values.water, "thermal_expansion": 7.8745e-04}
+
+_num_fracs = 13 - len(EXCLUDE_FAULTS)
+default_folder = f"standalone/num_faults_{_num_fracs}/cell_size_{CELL_SIZE_MULTIPLIER}"
+OUTPUT_FOLDER = Path(sys.argv[1] if len(sys.argv) > 1 else default_folder)
 
 
 # ----------------------------------------------------------------------------------
