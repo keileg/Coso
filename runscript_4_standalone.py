@@ -102,7 +102,7 @@ MIN_FRICTION = 0.1
 TARGET_SLIP_TENDENCY = 0.99
 # False: one coefficient per fault, set by its most critical cell. True: one per cell,
 # putting every cell at the target slip tendency (subject to MIN_FRICTION).
-CELLWISE_FRICTION = FALSE
+CELLWISE_FRICTION = False
 
 # ----------------------------------------------------------------------------------
 # Run settings

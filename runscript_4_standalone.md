@@ -3,7 +3,7 @@
 Line numbers refer to the version of `runscript_4_standalone.py` committed together with
 this file.
 
-The file holds the whole Coso setup at grid multiplier 4. It reads the fault planes
+The file holds the whole Coso setup. It reads the fault planes
 (`fault_planes.py`, `point_cloud_clusters/`, `fault_extensions.json`), the well
 trajectories (`data/wellbores.xlsx`) and the rock constants (`material_parameters.py`)
 from the directory it sits in.
@@ -124,7 +124,7 @@ The initialization has two stages, written out in the file.
   time, t0 + dt0 = 10 s.
 - **Reference state during stage 1:** 20 °C and atmospheric pressure everywhere, so the
   pore pressure and the thermal expansion enter the stress relative to these.
-- **Time stepping:** dt grows from 1 s to 1 year, up to 1000 years (`initialization.py:75`).
+- **Time stepping:** a tailored schedule (`build_initialization_time_manager`): dt up to 1 day for the first day, then free to grow, to at most 200 years in total. The step size aims at a target number of Newton iterations.
 - **Stopping:** the run stops at a steady state, reached no earlier than 1 year. A steady
   state means both of the following:
   - per variable, the root mean square of the rate of change is below 100 Pa/yr for
@@ -161,7 +161,7 @@ The initialization has two stages, written out in the file.
 | Item | Value | Where |
 |---|---|---|
 | Friction law | Coulomb. The bound is −F·t_n, no cohesion. | `porepy/models/constitutive_laws.py:4134` (`CoulombFrictionBound`) |
-| Friction coefficient | Per fault, back-computed from the initialized state: F = max(|t_t|/|t_n|) / `TARGET_SLIP_TENDENCY`, floored at `MIN_FRICTION` = 0.1 (physical lower bound for granodiorite). Each fault therefore starts at slip tendency 0.99 at its most critical cell, unless held up by the floor. The values used are written to `<out>/run_config.json`. | `with_tuned_friction` [L1090](runscript_4_standalone.py#L1090), `back_compute_friction_coefficient` [physical_model.py:484](physical_model.py#L484) |
+| Friction coefficient | Per fault, back-computed from the initialized state: F = max(|t_t|/|t_n|) / `TARGET_SLIP_TENDENCY`, floored at `MIN_FRICTION` = 0.1 (physical lower bound for granodiorite). Each fault therefore starts at slip tendency 0.99 at its most critical cell, unless held up by the floor. With `CELLWISE_FRICTION = True`, F is instead computed per cell, so every cell starts at 0.99 (off by default). The values used are written to `<out>/run_config.json`. | `with_tuned_friction` [L1090](runscript_4_standalone.py#L1090), `back_compute_friction_coefficient` [physical_model.py:484](physical_model.py#L484) |
 | Tangential contact equation | Scaled projection formulation | `ScaledProjectionTangentialContactMechanicsEquation`, [L698](runscript_4_standalone.py#L698); `porepy/models/contact_mechanics.py:246` |
 | Dilation | None (dilation angle 0) | [dilation_angle](material_parameters.py#L42) |
 | Elastic normal opening | None (maximum opening 0). The normal stiffness is therefore inactive. | [fracture_normal_stiffness](material_parameters.py#L49), [maximum_elastic_fracture_opening](material_parameters.py#L50) |
@@ -251,6 +251,8 @@ pressure. How much the thermal term changes it has not been checked.
 - **Units:** kg is scaled by 1e9 ([L999](runscript_4_standalone.py#L999)).
 
 **Output:**
+- `<out>` is the first command-line argument, by default `standalone/num_faults_<n>/cell_size_<multiplier>`.
+- `<out>/run_config.json`: parameters, schedule, friction tuning and the code versions used.
 - Paraview files at every accepted time step in `<out>/` (PorePy's default with no
   `times_to_export`). The schedule's extra points are the output times the script
   names: the time stepping hits them exactly, so they are always among the exported
