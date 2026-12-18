@@ -93,6 +93,10 @@ def bin_moment_rate(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Average seismic moment rate (N·m/s) in each bin for one fracture and one interval.
 
+    The rate is taken over the simulated part of each bin: a bin that starts at or after
+    the last recorded time (a simulation still running or stopped early) is NaN, and a
+    bin that the last recorded time cuts is averaged up to that time.
+
     Returns ``(bin_edges, rates)`` where ``rates`` has length ``n_bins``.
     """
     df = frac_df[frac_df["fracture_id"] == fracture_id]
@@ -111,19 +115,20 @@ def bin_moment_rate(
     moment = np.where(jump_increment > JUMP_RANGE[0], raw_moment, 0.0)
     bin_edges = np.linspace(t_start, t_end, n_bins + 1)
     rates = np.full(n_bins, np.nan)
+    if len(times) == 0:
+        return bin_edges, rates
+    t_last = times[-1]
     for k in range(n_bins):
         t0, t1 = bin_edges[k], bin_edges[k + 1]
+        if t0 >= t_last:
+            # Not simulated (yet): leave NaN rather than report zero slip.
+            continue
         # Strict left inequality: each per-step moment increment belongs to the bin
         # that ends at that time step. The right edge is inclusive so the checkpoint
         # at t1 is captured in this bin.
         left = times > t0 if k > 0 or t_start > 0 else times >= t0
         mask = left & (times <= t1)
-        v_bin = moment[mask]
-        dt_bin = t1 - t0
-        if len(v_bin) >= 1:
-            rates[k] = np.sum(v_bin) / dt_bin
-        else:
-            rates[k] = 0.0
+        rates[k] = np.sum(moment[mask]) / (min(t1, t_last) - t0)
     return bin_edges, rates
 
 
@@ -134,21 +139,25 @@ def bin_fluid_flux(
     t_end: float,
     n_bins: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Mean fluid flux (kg/s) in each bin for one well and one interval.
+    """Time-averaged fluid flux (kg/s) in each bin for one well and one interval.
+
+    Each recorded value holds for its time step, from the previous recorded time (0 for
+    the first) to its own time, and is weighted by the part of the step inside the bin.
+    A plain mean over the recorded values would be dominated by stretches with many
+    short steps, such as the well ramps. Bins without any simulated time are NaN.
 
     Returns ``(bin_edges, avg_flux)`` where ``avg_flux`` has length ``n_bins``.
     """
     df = well_df[well_df["well_name"] == well_name]
     times, fluxes = _monotone(df["time"].values, df["fluid_flux"].values)
+    step_starts = np.concatenate([[0.0], times[:-1]])
     bin_edges = np.linspace(t_start, t_end, n_bins + 1)
     avg_flux = np.full(n_bins, np.nan)
     for k in range(n_bins):
         t0, t1 = bin_edges[k], bin_edges[k + 1]
-        # Strict left inequality: each checkpoint belongs to the bin that ends at it.
-        left = times > t0 if k > 0 or t_start > 0 else times >= t0
-        mask = left & (times <= t1)
-        if mask.sum() > 0:
-            avg_flux[k] = np.nanmean(fluxes[mask])
+        overlap = np.clip(np.minimum(times, t1) - np.maximum(step_starts, t0), 0, None)
+        if overlap.sum() > 0:
+            avg_flux[k] = np.sum(fluxes * overlap) / overlap.sum()
     return bin_edges, avg_flux
 
 
@@ -251,6 +260,11 @@ def bin_fracture_pvd(
         if mask.sum() > 0:
             avg_values[k] = np.nanmean(spatial_mean[mask])
     return bin_edges, avg_values
+
+
+def _tick_number(value: float) -> str:
+    """A whole number without decimals, anything else with one (1.33 -> "1.3")."""
+    return f"{value:.0f}" if abs(value - round(value)) < 1e-6 else f"{value:.1f}"
 
 
 def plot_seismic_moment_and_flux(
@@ -356,7 +370,7 @@ def plot_seismic_moment_and_flux(
             x_edge = iv * n_bins + k - 0.5
             local_t = k / n_bins * duration
             lbl = (
-                f"{local_t / pp.DAY:.0f}d"
+                f"{_tick_number(local_t / pp.DAY)}d"
                 if kind == "production"
                 else f"{local_t / 3600:.1f}h"
             )
@@ -425,8 +439,10 @@ def plot_seismic_moment_and_flux(
             all_positive = np.zeros(0)
         floor = float(all_positive.min()) if all_positive.size else 1.0
         for fid in fracture_ids:
+            # Clip zeros, but keep NaN (bins not simulated) out of the plot.
+            rate = all_moment_rate[fid]
             all_moment_rate[fid] = np.where(
-                all_moment_rate[fid] > 0, all_moment_rate[fid], floor
+                np.isnan(rate), np.nan, np.where(rate > 0, rate, floor)
             )
         # Re-plot with clipped data (replace existing line data).
         for fi, fid in enumerate(fracture_ids):
