@@ -5,7 +5,10 @@ conditions, the well schedule, the initialization, the time stepping and the sol
 It uses three things from the Coso repository, in the directory of this file: the
 fault planes (``fault_planes.py``, ``point_cloud_clusters/``,
 ``fault_extensions.json``), the well trajectories (``data/wellbores.xlsx``) and the
-material constants (``material_parameters.py``).
+material constants (``material_parameters.py``). For its output it also uses
+``SlipAndFluxMonitoring`` (``exporting.py``), which writes well fluxes and fault slip to
+CSV at every time step, and the plot of ``plot_seismic_moment_and_flux.py``, called at
+the end of the run (``plot_results``).
 
 Requirements: PorePy and pp_solvers at the commits below, numpy, scipy, pandas and
 openpyxl (to read the ``.xlsx`` file), and petsc4py with a PETSc built with hypre (the
@@ -86,6 +89,7 @@ from porepy.models.contact_mechanics import (
 from porepy.viz.data_saving_model_mixin import FractureDeformationExporting
 
 # From the Coso repository, in the directory of this script.
+from exporting import SlipAndFluxMonitoring
 from fault_planes import apply_extensions, load_fault_planes
 from material_parameters import granodiorite_values
 from run_config import code_versions, save_run_config
@@ -253,6 +257,10 @@ class CosoGeometry:
 
     def set_fractures(self) -> None:
         self._fractures = load_faults()
+
+    def fracture_names(self) -> list[str]:
+        """The fault ids (``0000``, ...), indexed by ``sd.frac_num``."""
+        return [frac.fault_name for frac in self._fractures]
 
     def set_domain(self) -> None:
         self.set_fractures()
@@ -697,6 +705,7 @@ class StepLog:
 
 class CosoModel(  # type: ignore[misc]
     StepLog,
+    SlipAndFluxMonitoring,  # Well fluxes and fault slip per time step, to CSV.
     # Initial and boundary conditions. The order matters: the well classes change the
     # values and types of the classes below them through super().
     BackgroundState,
@@ -1081,6 +1090,7 @@ def initialize(model_params: dict, time_manager: pp.TimeManager) -> CosoModel:
             "folder_name": str(Path(model_params["folder_name"]) / "initialization"),
             "time_manager": time_manager,
             "use_wells": False,
+            "slip_and_flux_monitoring": False,
             "lithostatic_traction_boundary": True,
             "boundary_displacement_velocity": 0.0,
         }
@@ -1179,6 +1189,35 @@ def prepare_main_run(
     return model
 
 
+def plot_results(folder: Path | str = OUTPUT_FOLDER) -> None:
+    """Plot the faults' moment rate against each production well's flux.
+
+    Reads the CSV files that ``SlipAndFluxMonitoring`` writes to
+    ``<folder>/well_monitoring``, so it also works during a run or after an
+    interrupted one. Writes ``<folder>/figures/slip_rate_and_flux_<well>.png``.
+
+    """
+    from plot_seismic_moment_and_flux import plot_seismic_moment_and_flux
+
+    folder = Path(folder)
+    run_label = "/".join(folder.parts[-3:])
+    for well in PRODUCTION_WELLS:
+        plot_seismic_moment_and_flux(
+            csv_dir=folder / "well_monitoring",
+            file_base="coso",
+            production_period=PRODUCTION_PERIOD,
+            shut_in_duration=SHUT_IN_DURATION,
+            final_time=FINAL_TIME,
+            production_well=well,
+            num_bins_per_interval=NUM_BINS_PER_INTERVAL,
+            # On a log axis, bins without slip are drawn at the smallest positive
+            # rate and look like slip; symlog draws them at zero.
+            symlog=True,
+            title=f"{run_label}: fault moment rate and flux of {well}",
+            out_path=folder / "figures" / f"slip_rate_and_flux_{well}.png",
+        )
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("pp_solvers.porepy_integration").setLevel(logging.WARNING)
@@ -1200,3 +1239,8 @@ if __name__ == "__main__":
         nonlinear_solver=build_nonlinear_solver(increment_tolerance=1e-8),
         time_stepper=time_stepper,
     ).run()
+    try:
+        plot_results(OUTPUT_FOLDER)
+    except Exception:
+        # A failed plot must not cost the run; plot_results() can be called again.
+        logger.exception("Plotting failed. The CSV files and the run are unaffected.")
