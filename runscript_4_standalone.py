@@ -21,9 +21,9 @@ The run has two stages:
    The steady state is the initial state and the reference state.
 2. Main run, with the wells, over two years (730 days). The steady state of stage 1 is
    copied into a model with wells; the outer boundary is then held in place
-   (Dirichlet), apart from a slow tectonic extension. The wells are shut for the first
-   two days, then produce until a three-day shut-in at the end of each year. The run
-   ends at the end of the second shut-in.
+   (Dirichlet), apart from a slow tectonic extension. The wells open at the start of
+   the main run and produce until a three-day shut-in at the end of each year. Wells
+   open and shut abruptly. The run ends at the end of the second shut-in.
 
 Code state:
 
@@ -116,8 +116,6 @@ CELLWISE_FRICTION = False
 FINAL_TIME = 2 * pp.YEAR
 PRODUCTION_PERIOD = 1 * pp.YEAR  # One cycle: production, then a shut-in.
 SHUT_IN_DURATION = 3 * pp.DAY  # At the end of each cycle.
-INITIAL_SHUTIN_DURATION = 2 * pp.DAY  # Wells shut at the start of the main run.
-TRANSITION_DURATION = 2 * pp.HOUR  # Ramps between shut and open wells.
 NUM_BINS_PER_INTERVAL = 3  # Extra output times per production / shut-in interval.
 
 # Tectonic extension in x in the main run [1/year].
@@ -129,10 +127,10 @@ CELL_SIZE_BOUNDARY = 318.0 * CELL_SIZE_MULTIPLIER  # [m]
 CELL_SIZE_FRACTURE = 76.0 * CELL_SIZE_MULTIPLIER  # [m]
 CELL_SIZE_MIN = 38.0 * CELL_SIZE_MULTIPLIER  # [m]
 
-# Time stepping of the main run: each schedule interval starts with dt = 10 s if a
-# boundary condition changes at its start, otherwise with half the interval. The
-# step is chosen to aim at 6 Newton iterations, and cut by 0.2 after a failure.
-DT_START_TRANSITION = 10.0  # [s]
+# Time stepping of the main run: each schedule interval starts with dt = 10 s if the
+# wells open or shut at its start, otherwise with half the interval. The step is
+# chosen to aim at 6 Newton iterations, and cut by 0.2 after a failure.
+DT_START_WELL_EVENT = 10.0  # [s]
 DT_MIN = 1e-2  # [s]
 DT_MAX_DIVISOR = 2.0  # dt_max is the interval length divided by this.
 TARGET_ITERATIONS = 6
@@ -485,115 +483,6 @@ class MechanicsBoundaryConditions(BoundaryConditionsMechanicsNeumann):
         return self.units.convert_units(rate, "s^-1") * np.array([1.0, 0.0, 0.0])
 
 
-class WellRamps(pp.PorePyModel):
-    """Linear ramps over ``well_transition_duration`` at each well event.
-
-    The well schedule switches a well between Dirichlet (open: wellhead pressure and
-    temperature) and Neumann (shut: zero flux), see ``well_schedule``. Two ramps smooth
-    the switches:
-
-    - Shut-in (Dirichlet -> Neumann): the Darcy flux at the wellhead is ramped from its
-      last converged value to zero over the first ``well_transition_duration`` of the
-      Neumann interval.
-    - Opening (Neumann -> Dirichlet): over the first ``well_transition_duration`` of
-      the Dirichlet interval, the wellhead pressure is ramped from its last converged
-      value to the scheduled one. The temperature is not ramped.
-
-    """
-
-    def _transition_progress(self, start_times: list[float]) -> float | None:
-        """Progress in (0, 1] if the current time is in a ramp starting at one of
-        ``start_times``, else None."""
-        duration = float(self.params.get("well_transition_duration", 0.0))
-        if duration <= 0.0:
-            return None
-        t = self.time_manager.time
-        for t0 in start_times:
-            if t0 < t <= t0 + duration:
-                return (t - t0) / duration
-        return None
-
-    def _shutin_start_times(self, well_name: str) -> list[float]:
-        return [s for s, _ in self.well_bc_intervals(well_name, WellBCType.NEUMANN)]
-
-    def _opening_start_times(self, well_name: str) -> list[float]:
-        return [e for _, e in self.well_bc_intervals(well_name, WellBCType.NEUMANN)]
-
-    def _top_face_index(self, sd: pp.Grid) -> int | None:
-        idxs = np.where(self.domain_boundary_sides(sd).top)[0]
-        return int(idxs[0]) if len(idxs) > 0 else None
-
-    def after_nonlinear_convergence(self) -> None:
-        """Remember the wellhead flux and pressure, the start values of the ramps.
-
-        Each is not updated while its own ramp runs.
-
-        """
-        super().after_nonlinear_convergence()
-        if float(self.params.get("well_transition_duration", 0.0)) <= 0.0:
-            return
-        if not hasattr(self, "_cached_well_top_flux"):
-            self._cached_well_top_flux: dict[str, float] = {}
-            self._cached_well_top_pressure: dict[str, float] = {}
-        for sd in self.mdg.subdomains(dim=1):
-            well = self.parent_well(sd)
-            if not (self.is_production_well(well) or self.is_injection_well(well)):
-                continue
-            face = self._top_face_index(sd)
-            if face is None:
-                continue
-            name = well.tags["well_name"]
-            if self._transition_progress(self._shutin_start_times(name)) is None:
-                flux = self.darcy_flux([sd]).value(self.equation_system)
-                # Boundary fluxes are given along the outward normal (up at the top).
-                # The face normal of a well is a unit vector along an inclined well, so
-                # only the sign of its vertical component is used.
-                outwards_sign = np.sign(
-                    sd.face_normals[:, face] @ np.array([0.0, 0.0, 1.0])
-                )
-                self._cached_well_top_flux[name] = float(flux[face] * outwards_sign)
-            if self._transition_progress(self._opening_start_times(name)) is None:
-                pressure = self.pressure_trace([sd]).value(self.equation_system)
-                self._cached_well_top_pressure[name] = float(pressure[face])
-
-    def bc_values_pressure(self, bg: pp.BoundaryGrid) -> np.ndarray:
-        vals = super().bc_values_pressure(bg)
-        well = self.parent_well(bg.parent)
-        if not (self.is_production_well(well) or self.is_injection_well(well)):
-            return vals
-        name = well.tags["well_name"]
-        alpha = self._transition_progress(self._opening_start_times(name))
-        if alpha is None:
-            return vals
-        top = self.domain_boundary_sides(bg).top
-        if not np.any(top):
-            return vals
-        top_idx = int(np.where(top)[0][0])
-        # Without a remembered value, start from hydrostatic pressure.
-        p_start = getattr(self, "_cached_well_top_pressure", {}).get(
-            name, float(self.hydrostatic_pressure(self.depth(bg.cell_centers))[top_idx])
-        )
-        p_target = float(vals[top_idx])
-        vals[top] = (1.0 - alpha) * p_start + alpha * p_target
-        return vals
-
-    def bc_values_darcy_flux(self, bg: pp.BoundaryGrid) -> np.ndarray:
-        vals = super().bc_values_darcy_flux(bg)
-        well = self.parent_well(bg.parent)
-        if not (self.is_production_well(well) or self.is_injection_well(well)):
-            return vals
-        name = well.tags["well_name"]
-        alpha = self._transition_progress(self._shutin_start_times(name))
-        if alpha is None:
-            return vals
-        top = self.domain_boundary_sides(bg).top
-        if not np.any(top):
-            return vals
-        q_last = getattr(self, "_cached_well_top_flux", {}).get(name, 0.0)
-        vals[top] = (1.0 - alpha) * q_last
-        return vals
-
-
 class LayeredPermeability:
     """Matrix permeability, 1000 times higher between the caprock and reservoir
     depths than above and below."""
@@ -709,8 +598,7 @@ class CosoModel(  # type: ignore[misc]
     # Initial and boundary conditions. The order matters: the well classes change the
     # values and types of the classes below them through super().
     BackgroundState,
-    WellRamps,
-    NeumannWellBCsFirstTimeInterval,  # Zero flux in the Neumann (shut) intervals.
+    NeumannWellBCsFirstTimeInterval,  # Zero flux in the shut-ins.
     InitialConditionHydrostaticPressureValues,
     InitialConditionThermalGradientTemperatureValues,
     WellBoundaryConditions,  # Wellhead pressure and temperature when open.
@@ -739,45 +627,24 @@ class CosoModel(  # type: ignore[misc]
 # Schedule
 # ----------------------------------------------------------------------------------
 def create_schedule() -> tuple[np.ndarray, list[tuple[float, float]], np.ndarray]:
-    """Times the time stepping must hit, the shut (Neumann) intervals of the wells,
-    and which schedule points are well events.
+    """Times the time stepping must hit, the shut-ins of the wells, and which schedule
+    points are well events.
 
     Each cycle of ``PRODUCTION_PERIOD`` is production, then a shut-in of
-    ``SHUT_IN_DURATION``. The wells are also shut from 0 to
-    ``INITIAL_SHUTIN_DURATION``. Each Neumann interval ends ``TRANSITION_DURATION``
-    before the shut-in ends; the opening ramp fills that last part.
+    ``SHUT_IN_DURATION``. The wells open at the start of each cycle, at t = 0 first,
+    and switch abruptly.
 
     Returns:
-        The schedule [s]; the Neumann intervals ``(start, end)``; for each schedule
-        point, whether a well boundary condition or its ramp starts or ends there
-        (True), or it is only a point the time stepping must hit (False).
+        The schedule [s]; the shut-ins ``(start, end)``; for each schedule point,
+        whether the wells open or shut there (True), or it is only a point the time
+        stepping must hit (False).
 
     """
     n = int(np.ceil(FINAL_TIME / PRODUCTION_PERIOD))
-
-    checkpoints = []
-    for i in np.arange(1, n + 1):
-        # Shut-in start, end of the shut-in ramp, start of the opening ramp, cycle end.
-        checkpoints.append(i * PRODUCTION_PERIOD - SHUT_IN_DURATION)
-        checkpoints.append(
-            i * PRODUCTION_PERIOD - SHUT_IN_DURATION + TRANSITION_DURATION
-        )
-        checkpoints.append(i * PRODUCTION_PERIOD - TRANSITION_DURATION)
-        checkpoints.append(i * PRODUCTION_PERIOD)
-
-    # Add start of the first cycle.
-    schedule = np.insert(np.array(checkpoints), 0, 0.0)
-    # The initial shut-in, and its opening ramp.
-    ramp_start = INITIAL_SHUTIN_DURATION - TRANSITION_DURATION
-
-    # Add the initial shut-in and its opening ramp to the schedule. np.unique() sorts
-    # and removes duplicates.
-    schedule = np.unique(
-        np.concatenate([schedule, [INITIAL_SHUTIN_DURATION, ramp_start]])
-    )
-    # Store the well events (the times when the well boundary conditions change) for
-    # later use - before we add the output times to the schedule.
-    well_events = schedule
+    cycle_ends = PRODUCTION_PERIOD * np.arange(1, n + 1)
+    shut_ins = [(end - SHUT_IN_DURATION, end) for end in cycle_ends]
+    # The well events: the openings at t = 0 and at each cycle end, and the shut-ins.
+    well_events = np.unique(np.concatenate([[0.0], np.ravel(shut_ins)]))
 
     # Extra points, equally spaced in each production and shut-in interval.
     bin_times = []
@@ -789,26 +656,16 @@ def create_schedule() -> tuple[np.ndarray, list[tuple[float, float]], np.ndarray
             np.linspace(prod_end, i * PRODUCTION_PERIOD, NUM_BINS_PER_INTERVAL + 1)
         )
     # Add the extra points to the schedule, and sort and remove duplicates.
-    schedule = np.unique(np.concatenate([schedule] + bin_times))
+    schedule = np.unique(np.concatenate([well_events] + bin_times))
 
-    # The Neumann intervals start at the beginning of the shut-in, and end at the start
-    # of the opening ramp.
-    neumann_intervals = [(0.0, ramp_start)] + [
-        (
-            i * PRODUCTION_PERIOD - SHUT_IN_DURATION,
-            i * PRODUCTION_PERIOD - TRANSITION_DURATION,
-        )
-        for i in np.arange(1, n + 1)
-    ]
-
-    return schedule, neumann_intervals, np.isin(schedule, well_events)
+    return schedule, shut_ins, np.isin(schedule, well_events)
 
 
 def well_schedule(
-    neumann_intervals: list[tuple[float, float]],
+    shut_ins: list[tuple[float, float]],
 ) -> dict[str, list[WellInterval]]:
-    """Wells shut (Neumann, zero flux) in the Neumann intervals, open (Dirichlet) in
-    between, all three at the same times.
+    """Wells shut (Neumann, zero flux) in the shut-ins, open (Dirichlet) otherwise, all
+    three at the same times.
 
     When open: the injector at a wellhead pressure of 0.3 MPa and 40 C; the producers
     at atmospheric pressure and 475 K. The temperature acts only where fluid flows in
@@ -816,7 +673,7 @@ def well_schedule(
 
     """
     bc_types = {0.0: WellBCType.DIRICHLET}
-    for start, end in neumann_intervals:
+    for start, end in shut_ins:
         bc_types[float(start)] = WellBCType.NEUMANN
         bc_types[float(end)] = WellBCType.DIRICHLET
 
@@ -842,11 +699,11 @@ def build_time_stepper(
 ) -> pp.time_stepper.TimeStepper:
     """One time interval per schedule interval, each with its own step limits."""
     lengths = np.diff(schedule)
-    # The time stepper's dt_start is either DT_START_TRANSITION at a well event, or the
+    # The time stepper's dt_start is either DT_START_WELL_EVENT at a well event, or the
     # length of the interval divided by DT_MAX_DIVISOR. At the start of an interval, the
     # time-step rule then scales dt_start by the iteration count of the previous step.
     dt_starts = np.where(
-        is_well_event[:-1], DT_START_TRANSITION, lengths / DT_MAX_DIVISOR
+        is_well_event[:-1], DT_START_WELL_EVENT, lengths / DT_MAX_DIVISOR
     )
     intervals = [
         pp.time_stepper.TimeInterval.create(
@@ -1019,7 +876,7 @@ def set_main_run_reference(model) -> None:
 # ----------------------------------------------------------------------------------
 # Run
 # ----------------------------------------------------------------------------------
-def model_parameters(neumann_intervals: list[tuple[float, float]]) -> dict:
+def model_parameters(shut_ins: list[tuple[float, float]]) -> dict:
     """Parameters of the main run's model."""
     return {
         "file_name": "coso",
@@ -1045,8 +902,7 @@ def model_parameters(neumann_intervals: list[tuple[float, float]]) -> dict:
         "variable_bounds": VARIABLE_BOUNDS,
         "boundary_displacement_velocity": BOUNDARY_STRAIN_RATE / pp.YEAR,
         "use_wells": True,
-        "well_transition_duration": TRANSITION_DURATION,
-        "well_schedule": well_schedule(neumann_intervals),
+        "well_schedule": well_schedule(shut_ins),
     }
 
 
@@ -1132,7 +988,7 @@ def with_tuned_friction(model_params: dict, init_model: CosoModel) -> dict:
 def record_run_config(
     model_params: dict,
     schedule: np.ndarray,
-    neumann_intervals: list[tuple[float, float]],
+    shut_ins: list[tuple[float, float]],
     is_well_event: np.ndarray,
 ) -> None:
     """Write ``<folder>/run_config.json``: parameters, schedule, friction, code state."""
@@ -1143,7 +999,7 @@ def record_run_config(
         model_params["folder_name"],
         model_params=model_params,
         schedule=schedule,
-        neumann_intervals=neumann_intervals,
+        shut_ins=shut_ins,
         is_well_event=is_well_event,
         friction_tuning={
             "min_friction": MIN_FRICTION,
@@ -1152,7 +1008,7 @@ def record_run_config(
             "friction_coefficients": model_params["friction_coefficients"],
         },
         time_stepping={
-            "dt_start_transition": DT_START_TRANSITION,
+            "dt_start_well_event": DT_START_WELL_EVENT,
             "dt_min": DT_MIN,
             "dt_max_divisor": DT_MAX_DIVISOR,
             "target_iterations": TARGET_ITERATIONS,
@@ -1222,15 +1078,15 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("pp_solvers.porepy_integration").setLevel(logging.WARNING)
 
-    schedule, neumann_intervals, is_well_event = create_schedule()
-    model_params = model_parameters(neumann_intervals)
+    schedule, shut_ins, is_well_event = create_schedule()
+    model_params = model_parameters(shut_ins)
     # Each stage has its own time stepper; the initialization reads only the start
     # time and the first time step of its time manager.
     init_model = initialize(
         model_params, build_time_stepper(schedule, is_well_event).time_manager
     )
     model_params = with_tuned_friction(model_params, init_model)
-    record_run_config(model_params, schedule, neumann_intervals, is_well_event)
+    record_run_config(model_params, schedule, shut_ins, is_well_event)
     time_stepper = build_time_stepper(schedule, is_well_event)
     model = prepare_main_run(model_params, init_model, time_stepper.time_manager)
     pp.ModelRunner(
