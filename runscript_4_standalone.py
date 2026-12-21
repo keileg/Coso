@@ -6,9 +6,9 @@ It uses three things from the Coso repository, in the directory of this file: th
 fault planes (``fault_planes.py``, ``point_cloud_clusters/``,
 ``fault_extensions.json``), the well trajectories (``data/wellbores.xlsx``) and the
 material constants (``material_parameters.py``). For its output it also uses
-``SlipAndFluxMonitoring`` (``exporting.py``), which writes well fluxes and fault slip to
-CSV at every time step, and the plot of ``plot_seismic_moment_and_flux.py``, called at
-the end of the run (``plot_results``).
+``CosoExporter`` (``exporting.py``), which adds fields to the VTU export and writes well
+fluxes and fault slip to CSV at every time step, and the plot of
+``plot_seismic_moment_and_flux.py``, called at the end of the run (``plot_results``).
 
 Requirements: PorePy and pp_solvers at the commits below, numpy, scipy, pandas and
 openpyxl (to read the ``.xlsx`` file), and petsc4py with a PETSc built with hypre (the
@@ -89,7 +89,7 @@ from porepy.models.contact_mechanics import (
 from porepy.viz.data_saving_model_mixin import FractureDeformationExporting
 
 # From the Coso repository, in the directory of this script.
-from exporting import SlipAndFluxMonitoring
+from exporting import CosoExporter
 from fault_planes import apply_extensions, load_fault_planes
 from material_parameters import granodiorite_values
 from run_config import code_versions, save_run_config
@@ -205,6 +205,11 @@ default_folder = (
 )
 
 OUTPUT_FOLDER = Path(sys.argv[1] if len(sys.argv) > 1 else default_folder)
+
+
+def data_folder(folder: Path | str) -> Path:
+    """Where ``CosoExporter`` writes its monitoring CSV files: next to ``folder``."""
+    return Path(f"{folder}_saved_data")
 
 
 # ----------------------------------------------------------------------------------
@@ -594,7 +599,7 @@ class StepLog:
 
 class CosoModel(  # type: ignore[misc]
     StepLog,
-    SlipAndFluxMonitoring,  # Well fluxes and fault slip per time step, to CSV.
+    CosoExporter,  # VTU fields; well fluxes and fault slip per time step, to CSV.
     # Initial and boundary conditions. The order matters: the well classes change the
     # values and types of the classes below them through super().
     BackgroundState,
@@ -881,6 +886,7 @@ def model_parameters(shut_ins: list[tuple[float, float]]) -> dict:
     return {
         "file_name": "coso",
         "folder_name": str(OUTPUT_FOLDER),
+        "data_folder_name": str(data_folder(OUTPUT_FOLDER)),
         "material_constants": {
             "solid": pp.SolidConstants(**granodiorite_values),
             "fluid": pp.FluidComponent(**FLUID_VALUES),
@@ -1048,8 +1054,8 @@ def prepare_main_run(
 def plot_results(folder: Path | str = OUTPUT_FOLDER) -> None:
     """Plot the faults' moment rate against each production well's flux.
 
-    Reads the CSV files that ``SlipAndFluxMonitoring`` writes to
-    ``<folder>/well_monitoring``, so it also works during a run or after an
+    Reads the CSV files that ``CosoExporter`` writes to
+    ``<folder>_saved_data/well_monitoring``, so it also works during a run or after an
     interrupted one. Writes ``<folder>/figures/slip_rate_and_flux_<well>.png``.
 
     """
@@ -1059,7 +1065,7 @@ def plot_results(folder: Path | str = OUTPUT_FOLDER) -> None:
     run_label = "/".join(folder.parts[-3:])
     for well in PRODUCTION_WELLS:
         plot_seismic_moment_and_flux(
-            csv_dir=folder / "well_monitoring",
+            csv_dir=data_folder(folder) / "well_monitoring",
             file_base="coso",
             production_period=PRODUCTION_PERIOD,
             shut_in_duration=SHUT_IN_DURATION,

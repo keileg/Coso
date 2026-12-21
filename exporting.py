@@ -409,11 +409,95 @@ def summarize_slip_onset_times(
 
 
 class CosoExporter:
+    """Extra VTU fields, and well and fracture monitoring written to CSV.
+
+    ``data_to_export`` adds initial values, permeability, depth, density, porosity,
+    background pressure and temperature, flux vectors and well and fracture tags to
+    the VTU export.
+
+    After every converged time step, rows are appended to two files in
+    ``<data_folder_name>/well_monitoring``, so a running or interrupted simulation can
+    be plotted (for instance with ``plot_seismic_moment_and_flux``):
+
+    - ``<file_name>.csv``: ``time``, ``well_name``, and at the wellhead ``pressure``
+      (Pa), ``darcy_flux`` (m^3/s) and ``fluid_flux`` (kg/s), both positive out of the
+      well, the temperature of the top well cell (K) and ``enthalpy_flux`` (W/m^2).
+    - ``<file_name>_fractures.csv``: ``time``, ``fracture_id``, ``seismic_moment``
+      (N m), ``displacement_jump_increment`` (m), ``slip_tendency`` (mean),
+      ``average_pressure`` and ``average_critical_pressure`` (Pa),
+      ``slip_tendency_minimum`` and ``slip_tendency_maximum``.
+
+    With |du_t| the norm of the change of the plastic tangential displacement jump
+    over the time step, ``seismic_moment`` is G * integral(|du_t| dA) and
+    ``displacement_jump_increment`` the area average of |du_t|. The moment counts all
+    slip, aseismic slip included. The change is taken against the jump recorded at the
+    previous converged time step (at the first time step, against the initial state).
+
+    The rows are also kept in memory (``results``, ``_data_collection_times``) for
+    ``slip_onset_times``. Fracture ids are ``fracture_names()[sd.frac_num]``.
+    Monitoring is off when the model parameter ``slip_and_flux_monitoring`` is False
+    (default True), for instance in an initialization run.
+
+    """
+
     mdg: pp.MixedDimensionalGrid
     nd: int
+    params: dict
     evaluate_and_scale: Callable[
         [Sequence[pp.Grid] | Sequence[pp.MortarGrid], str, str], np.ndarray
     ]
+
+    def _monitoring_on(self) -> bool:
+        return bool(self.params.get("slip_and_flux_monitoring", True))
+
+    def _monitoring_folder(self) -> Path:
+        return Path(self.params["data_folder_name"]) / "well_monitoring"
+
+    def _plastic_tangential_jump(self, fracs: list[pp.Grid]) -> np.ndarray:
+        """Plastic tangential displacement jump in m, shape (nd - 1, num_cells)."""
+        u_t = self.tangential_component(fracs) @ self.plastic_displacement_jump(fracs)
+        values = u_t.value(self.equation_system).reshape((self.nd - 1, -1), order="F")
+        return self.units.convert_units(values, "m", to_si=True)
+
+    def before_nonlinear_loop(self) -> None:
+        super().before_nonlinear_loop()
+        if self._monitoring_on() and not hasattr(self, "_monitored_jump"):
+            # First time step: the iterate is still the initial state.
+            fracs = self.mdg.subdomains(dim=self.nd - 1)
+            self._monitored_jump = self._plastic_tangential_jump(fracs)
+
+    def after_nonlinear_convergence(self) -> None:
+        """Record the monitored quantities of the converged time step."""
+        super().after_nonlinear_convergence()
+        if not self._monitoring_on():
+            return
+        time = float(self.time_manager.time)
+        data = self.monitoring_data()
+        if not hasattr(self, "_data_collection_times"):
+            self._data_collection_times = []
+        self._data_collection_times.append(time)
+        self.results.append(data)
+        well_rows, fracture_rows = [], []
+        for name, variables in data.items():
+            # Classify by a fracture-specific field rather than by name: fracture names
+            # are not always "Fracture N" (FaultPlaneGeometry uses fault ids like
+            # "0000").
+            if "seismic_moment" in variables:
+                fracture_rows.append({"time": time, "fracture_id": name, **variables})
+            else:
+                well_rows.append({"time": time, "well_name": name, **variables})
+        folder = self._monitoring_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        file_name = self.params["file_name"]
+        self._append_rows(folder / f"{file_name}.csv", well_rows)
+        self._append_rows(folder / f"{file_name}_fractures.csv", fracture_rows)
+
+    @staticmethod
+    def _append_rows(path: Path, rows: list[dict]) -> None:
+        if rows:
+            pd.DataFrame(rows).to_csv(
+                path, mode="a", header=not path.exists(), index=False
+            )
 
     @staticmethod
     def critical_pressure_for_slip(
@@ -661,19 +745,15 @@ class CosoExporter:
         T_stress = self.evaluate_and_scale([sd], "thermal_stress", "Pa")
         return mech_stress, p_stress, T_stress
 
-    def collect_data(self) -> dict:
-        """Collect data for well monitoring.
+    def monitoring_data(self) -> dict:
+        """The monitored quantities of the current (converged) state.
 
         Returns:
-            A dictionary with well names as keys and another dictionary as value.
-            The inner dictionary has variable names as keys and their values.
+            A dictionary with well and fracture names as keys and, for each, a
+            dictionary of variable names and values.
+
         """
-        if not hasattr(self, "_data_collection_times"):
-            self._data_collection_times = []
-        self._data_collection_times.append(self.time_manager.time)
-        data = super().collect_data()
-        if data is None:
-            data = {}
+        data: dict = {}
         sds = self.mdg.subdomains(dim=self.nd - 2)
         face_offsets = np.cumsum([0] + [sd.num_faces for sd in sds])
         cell_offsets = np.cumsum([0] + [sd.num_cells for sd in sds])
@@ -733,33 +813,13 @@ class CosoExporter:
                 )
         fracs = self.mdg.subdomains(dim=self.nd - 1)
         cell_offsets = np.cumsum([0] + [sd.num_cells for sd in fracs])
-        nd_vec_to_tangential = self.tangential_component(fracs)
-
-        u_t: pp.ad.Operator = nd_vec_to_tangential @ self.plastic_displacement_jump(
-            fracs
-        )
-        # The time increment of the tangential displacement jump. NOTE: this is *not*
-        # pp.ad.time_increment(u_t) (= u_t - u_t.previous_timestep()). That helper's
-        # "previous" term reads time_step_index=0, which is correct mid-Newton-solve
-        # (before the step's solution has been shifted into storage) but wrong here:
-        # collect_data() runs from after_time_step_convergence(), *after*
-        # update_time_step_solution() has already shifted the newly-converged step
-        # into time_step_index=0. At that point index 0 no longer holds a "previous"
-        # value -- only index 1 does (see BaseModel.time_step_indices in
-        # run_example_3.py) -- so we read it directly via previous_timestep(steps=2)
-        # (steps=1 -> index 0, steps=2 -> index 1).
-        u_t_increment: pp.ad.Operator = u_t - u_t.previous_timestep(steps=2)
-        displacement_jump_increment = self.units.convert_units(
-            u_t_increment.value(self.equation_system).reshape(
-                (self.nd - 1, -1), order="F"
-            ),
-            "m",
-            to_si=True,
-        )
+        jump = self._plastic_tangential_jump(fracs)
+        displacement_jump_increment = jump - self._monitored_jump
+        self._monitored_jump = jump
         jump_norm = np.linalg.norm(displacement_jump_increment, axis=0)
         friction_coefficient = self.evaluate_and_scale(
             fracs, "friction_coefficient", ""
-        )
+        ) * np.ones(jump_norm.size)
         traction = self.evaluate_and_scale(fracs, "contact_traction", "-").reshape(
             (self.nd, -1), order="F"
         )
@@ -808,40 +868,14 @@ class CosoExporter:
         return data
 
     def save_results(self) -> None:
-        """Save results to a file.
-
-        The results are saved in a CSV file in the specified folder. The file contains
-        time, well name, and the monitored variables."""
-        well_records = []
-        fracture_records = []
-        for time, data in zip(self._data_collection_times, self.results):
-            for name, variables in data.items():
-                # Classify by which fracture-specific field is present rather than by
-                # name prefix: fracture names are not always "Fracture N" (e.g.
-                # FaultPlaneGeometry uses real fault IDs like "0000"), so a prefix
-                # check would silently misfile fracture data as well data.
-                if "seismic_moment" in variables:
-                    record = {"time": time, "fracture_id": name}
-                    record.update(variables)
-                    fracture_records.append(record)
-                else:
-                    record = {"time": time, "well_name": name}
-                    record.update(variables)
-                    well_records.append(record)
-        df = pd.DataFrame(well_records)
-        folder_path = Path(self.params["data_folder_name"]) / "well_monitoring"
-        folder_path.mkdir(parents=True, exist_ok=True)
-        df.to_csv(
-            folder_path / f"{self.params['file_name']}.csv",
-            index=False,
+        """Load the monitoring CSV files, written during the run, into
+        ``well_monitoring_data`` and ``fracture_monitoring_data``."""
+        folder = self._monitoring_folder()
+        file_name = self.params["file_name"]
+        self.well_monitoring_data = pd.read_csv(folder / f"{file_name}.csv")
+        self.fracture_monitoring_data = pd.read_csv(
+            folder / f"{file_name}_fractures.csv"
         )
-        df_fractures = pd.DataFrame(fracture_records)
-        df_fractures.to_csv(
-            folder_path / f"{self.params['file_name']}_fractures.csv",
-            index=False,
-        )
-        self.well_monitoring_data = df
-        self.fracture_monitoring_data = df_fractures
 
     def plot_well_monitoring(self, temperature_schedule=None) -> None:
         """Plot well monitoring data for a given well."""
@@ -981,140 +1015,6 @@ class GeometryExporting:
             collected_data = self.collect_data()
             if collected_data is not None:
                 self.results.append(collected_data)
-
-
-class SlipAndFluxMonitoring:
-    """Write well fluxes and fault slip to CSV after every converged time step.
-
-    A lean alternative to :class:`CosoExporter`'s monitoring, which keeps all results in
-    memory until ``save_results``. Rows are appended to two files in
-    ``<folder_name>/well_monitoring``, so a running or interrupted simulation can be
-    plotted with ``plot_seismic_moment_and_flux``:
-
-    - ``<file_name>.csv``: ``time``, ``well_name``, and at the well head ``pressure``
-      (Pa), ``fluid_flux`` (kg/s, positive out of the well) and the temperature of the
-      top well cell (K).
-    - ``<file_name>_fractures.csv``: ``time``, ``fracture_id``, ``seismic_moment``
-      (N m), ``displacement_jump_increment`` (m) and ``slip_tendency_maximum``.
-
-    The fracture quantities follow :meth:`CosoExporter.collect_data`: with |du_t| the
-    norm of the change of the plastic tangential displacement jump over the time step,
-    ``seismic_moment`` is G * integral(|du_t| dA) and ``displacement_jump_increment``
-    the area average of |du_t|. The moment counts all slip, aseismic slip included.
-    Here the change is taken against the values recorded at the previous converged
-    time step (at the first time step, against the initial state).
-
-    Fracture ids are ``fracture_names()[sd.frac_num]``. Recording is off when the
-    model parameter ``slip_and_flux_monitoring`` is False (default True), for instance
-    in an initialization run.
-
-    """
-
-    mdg: pp.MixedDimensionalGrid
-    nd: int
-    params: dict
-    evaluate_and_scale: Callable[
-        [Sequence[pp.Grid] | Sequence[pp.MortarGrid], str, str], np.ndarray
-    ]
-
-    def _monitoring_on(self) -> bool:
-        return bool(self.params.get("slip_and_flux_monitoring", True))
-
-    def _plastic_tangential_jump(self, fracs: list[pp.Grid]) -> np.ndarray:
-        """Plastic tangential displacement jump in m, shape (nd - 1, num_cells)."""
-        u_t = self.tangential_component(fracs) @ self.plastic_displacement_jump(fracs)
-        values = u_t.value(self.equation_system).reshape((self.nd - 1, -1), order="F")
-        return self.units.convert_units(values, "m", to_si=True)
-
-    def before_nonlinear_loop(self) -> None:
-        super().before_nonlinear_loop()
-        if self._monitoring_on() and not hasattr(self, "_monitored_jump"):
-            # First time step: the iterate is still the initial state.
-            fracs = self.mdg.subdomains(dim=self.nd - 1)
-            self._monitored_jump = self._plastic_tangential_jump(fracs)
-
-    def after_nonlinear_convergence(self) -> None:
-        super().after_nonlinear_convergence()
-        if not self._monitoring_on():
-            return
-        time = float(self.time_manager.time)
-        folder = Path(self.params["folder_name"]) / "well_monitoring"
-        folder.mkdir(parents=True, exist_ok=True)
-        file_name = self.params["file_name"]
-        self._append_rows(folder / f"{file_name}.csv", self._well_rows(time))
-        self._append_rows(
-            folder / f"{file_name}_fractures.csv", self._fracture_rows(time)
-        )
-
-    @staticmethod
-    def _append_rows(path: Path, rows: list[dict]) -> None:
-        if rows:
-            pd.DataFrame(rows).to_csv(
-                path, mode="a", header=not path.exists(), index=False
-            )
-
-    def _well_rows(self, time: float) -> list[dict]:
-        sds = self.mdg.subdomains(dim=self.nd - 2)
-        face_offsets = np.cumsum([0] + [sd.num_faces for sd in sds])
-        cell_offsets = np.cumsum([0] + [sd.num_cells for sd in sds])
-        pressure = self.evaluate_and_scale(sds, "pressure_trace", "Pa")
-        fluid_flux = self.evaluate_and_scale(sds, "fluid_flux", "kg * s^-1")
-        temperature = self.evaluate_and_scale(sds, "temperature", "K")
-        rows = []
-        for i, sd in enumerate(sds):
-            if not self.is_well_grid(sd):
-                continue
-            top = np.where(self.domain_boundary_sides(sd).top)[0]
-            if top.size == 0:
-                continue
-            face = face_offsets[i] + top[0]
-            # The flux is positive along the face normal; make it positive outwards.
-            sign = np.sign(sd.face_normals[-1, top[0]])
-            top_cell = cell_offsets[i] + np.argmax(sd.cell_centers[-1])
-            rows.append(
-                {
-                    "time": time,
-                    "well_name": self.parent_well(sd).tags["well_name"],
-                    "pressure": float(pressure[face]),
-                    "fluid_flux": float(fluid_flux[face] * sign),
-                    "temperature": float(temperature[top_cell]),
-                }
-            )
-        return rows
-
-    def _fracture_rows(self, time: float) -> list[dict]:
-        fracs = self.mdg.subdomains(dim=self.nd - 1)
-        cell_offsets = np.cumsum([0] + [sd.num_cells for sd in fracs])
-        jump = self._plastic_tangential_jump(fracs)
-        jump_increment = np.linalg.norm(jump - self._monitored_jump, axis=0)
-        self._monitored_jump = jump
-        shear_modulus = self.units.convert_units(
-            self.solid.shear_modulus, "Pa", to_si=True
-        )
-        friction = self.evaluate_and_scale(fracs, "friction_coefficient", "")
-        friction = friction * np.ones(jump_increment.size)
-        traction = self.evaluate_and_scale(fracs, "contact_traction", "-").reshape(
-            (self.nd, -1), order="F"
-        )
-        slip_tendency = self.compute_slip_tendency(traction, friction)
-        names = self.fracture_names()
-        rows = []
-        for i, sd in enumerate(fracs):
-            cells = slice(cell_offsets[i], cell_offsets[i + 1])
-            areas = self.units.convert_units(
-                sd.cell_volumes, f"m^{self.nd - 1}", to_si=True
-            )
-            slip_x_area = float(np.sum(jump_increment[cells] * areas))
-            rows.append(
-                {
-                    "time": time,
-                    "fracture_id": names[sd.frac_num],
-                    "seismic_moment": shear_modulus * slip_x_area,
-                    "displacement_jump_increment": slip_x_area / np.sum(areas),
-                    "slip_tendency_maximum": float(np.nanmax(slip_tendency[cells])),
-                }
-            )
-        return rows
 
 
 if __name__ == "__main__":
