@@ -198,11 +198,7 @@ RESERVOIR_DEPTH = 3e3  # [m]
 FLUID_VALUES = {**pp.fluid_values.water, "thermal_expansion": 7.8745e-04}
 
 _num_fracs = 13 - len(EXCLUDE_FAULTS)
-# Runs predating the cellwise option have no friction specification in folder name.
-_friction = "/friction_per_cell" if CELLWISE_FRICTION else "/friction_per_fracture"
-default_folder = (
-    f"standalone/num_faults_{_num_fracs}/cell_size_{CELL_SIZE_MULTIPLIER}" + _friction
-)
+default_folder = f"standalone/num_faults_{_num_fracs}/cell_size_{CELL_SIZE_MULTIPLIER}"
 
 OUTPUT_FOLDER = Path(sys.argv[1] if len(sys.argv) > 1 else default_folder)
 
@@ -972,9 +968,8 @@ def with_tuned_friction(model_params: dict, init_model: CosoModel) -> dict:
 
     Each fracture gets the coefficient putting its most critical cell at
     ``TARGET_SLIP_TENDENCY``, but not below ``MIN_FRICTION``. Fractures held up by the
-    lower bound start below the target. With ``CELLWISE_FRICTION``, each cell gets its
-    own coefficient instead. Raises if the normal traction is tensile or almost zero,
-    where the back-computation fails.
+    lower bound start below the target. Raises if the normal traction is tensile or
+    almost zero, where the back-computation fails.
 
     """
     coefficients = compute_friction_coefficients_each_fracture(
